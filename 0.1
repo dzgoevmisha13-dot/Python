@@ -15,6 +15,23 @@ from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.metrics import dp
 
+# ============ СПРАЙТЫ ============
+ASSETS_DIR = 'assets'
+SPRITE_FILES = {
+    'jason':   f'{ASSETS_DIR}/jason.png',
+    'rotten':  f'{ASSETS_DIR}/rotten.png',
+    'athlete': f'{ASSETS_DIR}/athlete.png',
+    'medic':   f'{ASSETS_DIR}/medic.png',
+    'wall':    f'{ASSETS_DIR}/wall.png',
+    'window':  f'{ASSETS_DIR}/window.png',
+    'locker':  f'{ASSETS_DIR}/locker.png',
+    'tree':    f'{ASSETS_DIR}/tree.png',
+}
+SPRITES = {k: (v if os.path.exists(v) else None) for k, v in SPRITE_FILES.items()}
+
+def has_sprite(name):
+    return SPRITES.get(name) is not None
+
 # ============ ФРЕЙМИНГ ============
 def send_framed(sock, obj):
     data = pickle.dumps(obj)
@@ -27,6 +44,28 @@ def extract_framed(buf):
     if len(buf) < 4 + length:
         return None, buf
     return buf[4:4 + length], buf[4 + length:]
+
+# ============ ПРЕДМЕТЫ ============
+ITEMS_LOBBY = {
+    'adrenaline': 'Адреналин',
+    'gas_bomb': 'Газ. бомба',
+    'sensor': 'Датчик',
+}
+ITEMS_HUD = {
+    'adrenaline': 'АДРЕН',
+    'gas_bomb': 'ГАЗ',
+    'sensor': 'ДАТЧ',
+}
+ITEM_COLORS = {
+    'adrenaline': (0.2, 0.5, 0.9, 1),
+    'gas_bomb': (0.3, 0.7, 0.3, 1),
+    'sensor': (0.9, 0.7, 0.2, 1),
+}
+ITEM_DESC = {
+    'adrenaline': 'Ускорение ×2 на 10 секунд',
+    'gas_bomb': 'Газ: все в газе невидимы 5 сек',
+    'sensor': 'Краснеет если убийца рядом',
+}
 
 # ============ КОНСТАНТЫ ============
 MAP_W, MAP_H = 2400, 1800
@@ -43,6 +82,10 @@ WINDOW_THICK = 25
 WINDOW_LEN = 80
 LOCKER_W = 40
 LOCKER_H = 60
+
+GAS_RADIUS = 200
+GAS_DURATION = 300
+SENSOR_RANGE = 150
 
 ROTTEN, ATHLETE, MEDIC, JASON = "rotten", "athlete", "medic", "jason"
 SURVIVOR_CHARS = [ROTTEN, ATHLETE, MEDIC]
@@ -146,20 +189,16 @@ class GameMap:
     def generate(self):
         rnd = random.Random(42)
         t = 40
-        # Рамка
         self.walls += [(0, 0, MAP_W, t), (0, MAP_H - t, MAP_W, t),
                        (0, 0, t, MAP_H), (MAP_W - t, 0, t, MAP_H)]
 
-        # Вертикальные стены: 3 сегмента + 2 окна ТОЧНО между ними
-        # Каждое окно касается двух стенок (сверху и снизу)
         for x in [450, 950, 1450, 1950]:
-            self._add_wall((x, 200, WALL_THICK, 350))         # y 200-550
-            self._add_window((x, 550, WINDOW_THICK, 150))     # y 550-700
-            self._add_wall((x, 700, WALL_THICK, 350))         # y 700-1050
-            self._add_window((x, 1050, WINDOW_THICK, 150))    # y 1050-1200
-            self._add_wall((x, 1200, WALL_THICK, 350))        # y 1200-1550
+            self._add_wall((x, 200, WALL_THICK, 350))
+            self._add_window((x, 550, WINDOW_THICK, 150))
+            self._add_wall((x, 700, WALL_THICK, 350))
+            self._add_window((x, 1050, WINDOW_THICK, 150))
+            self._add_wall((x, 1200, WALL_THICK, 350))
 
-        # Горизонтальные стены: 2 сегмента + окно ТОЧНО между ними
         HORIZ_Y = 1400
         for bay_x0, bay_x1 in [(500, 925), (1000, 1425), (1500, 1925)]:
             seg_w = (bay_x1 - bay_x0 - 150) // 2
@@ -167,25 +206,22 @@ class GameMap:
             self._add_window((bay_x0 + seg_w, HORIZ_Y, 150, WINDOW_THICK))
             self._add_wall((bay_x0 + seg_w + 150, HORIZ_Y, seg_w, WALL_THICK))
 
-        # 2 креста
         self._add_cross(700, 400, 140, WALL_THICK)
         self._add_cross(1250, 850, 140, WALL_THICK)
 
-        # Шкафы: 8 штук (было 24), все рядом с вертикальными стенами
         locker_spots = [
-            (450 - LOCKER_W - 5, 250),     # слева от стены x=450
-            (950 - LOCKER_W - 5, 250),     # слева от стены x=950
-            (450 + WALL_THICK + 5, 1450),  # справа от стены x=450
-            (1450 - LOCKER_W - 5, 250),    # слева от стены x=1450
-            (950 + WALL_THICK + 5, 1450),  # справа от стены x=950
-            (950 - LOCKER_W - 5, 800),     # слева от стены x=950, середина
-            (1450 - LOCKER_W - 5, 800),    # слева от стены x=1450, середина
-            (1950 - LOCKER_W - 5, 800),    # слева от стены x=1950, середина
+            (450 - LOCKER_W - 5, 250),
+            (950 - LOCKER_W - 5, 250),
+            (450 + WALL_THICK + 5, 1450),
+            (1450 - LOCKER_W - 5, 250),
+            (950 + WALL_THICK + 5, 1450),
+            (950 - LOCKER_W - 5, 800),
+            (1450 - LOCKER_W - 5, 800),
+            (1950 - LOCKER_W - 5, 800),
         ]
         for lx, ly in locker_spots:
             self._add_locker((lx, ly, LOCKER_W, LOCKER_H))
 
-        # Деревья (декор)
         for _ in range(70):
             tx = rnd.randint(80, MAP_W - 80)
             ty = rnd.randint(80, MAP_H - 80)
@@ -257,6 +293,12 @@ class Player:
         self.was_in_window = False
         self.in_locker = None
         self.was_hide = False
+        # НОВОЕ: предметы
+        self.item = None
+        self.item_used = False
+        self.item_cd = 0
+        self.sensor_triggered = False
+        self.in_gas = False
 
     def get_speed(self):
         if self.is_killer:
@@ -280,6 +322,10 @@ class Player:
             'healing': self.heal_time > 0,
             'in_locker': self.in_locker is not None,
             'self_healing': self.self_heal_time > 0,
+            'item': self.item,
+            'item_used': self.item_used,
+            'sensor_triggered': self.sensor_triggered,
+            'in_gas': self.in_gas,
         }
 
 # ============ СЕРВЕР ============
@@ -287,7 +333,11 @@ class GameServer:
     def __init__(self, port=PORT):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(('0.0.0.0', port))
+        try:
+            self.sock.bind(('0.0.0.0', port))
+        except OSError:
+            self.sock.close()
+            raise
         self.sock.listen(6)
         self.clients = {}; self.players = {}; self.inputs = {}
         self.lock = threading.Lock()
@@ -296,16 +346,22 @@ class GameServer:
         self.time_left = GAME_DURATION
         self.spawn_survivor = 0
         self.map = GameMap()
+        # НОВОЕ: газ и датчики
+        self.gas_clouds = []
+        self.sensors = []
 
     def start(self):
         threading.Thread(target=self._accept_loop, daemon=True).start()
         threading.Thread(target=self._tick_loop, daemon=True).start()
 
     def _accept_loop(self):
+        self.sock.settimeout(0.3)
         while self.running:
             try:
                 conn, _ = self.sock.accept()
                 threading.Thread(target=self._client, args=(conn,), daemon=True).start()
+            except socket.timeout:
+                continue
             except Exception:
                 break
 
@@ -344,6 +400,9 @@ class GameServer:
                     self.spawn_survivor += 1
                 x, y = self.map.nearest_free(x, y, is_killer, PLAYER_SIZE)
                 p = Player(pid, msg['char'], x, y)
+                # НОВОЕ: дефолтный предмет для выживших
+                if not is_killer:
+                    p.item = 'adrenaline'
                 self.players[pid] = p
                 self.inputs[pid] = {}
             conn.settimeout(None)
@@ -352,7 +411,12 @@ class GameServer:
                 self.clients[pid] = conn
 
             while self.running:
-                data = conn.recv(8192)
+                try:
+                    data = conn.recv(8192)
+                except socket.timeout:
+                    continue
+                except Exception:
+                    break
                 if not data: break
                 buf += data
                 while True:
@@ -370,6 +434,12 @@ class GameServer:
                             if not self.started:
                                 self.started = True
                                 self.time_left = GAME_DURATION
+                    elif m['type'] == 'set_item':
+                        with self.lock:
+                            if pid in self.players and not self.started:
+                                ch = m.get('item')
+                                if ch in ITEMS_LOBBY and not self.players[pid].is_killer:
+                                    self.players[pid].item = ch
         except Exception:
             pass
         finally:
@@ -377,6 +447,7 @@ class GameServer:
                 self.clients.pop(pid, None)
                 self.players.pop(pid, None)
                 self.inputs.pop(pid, None)
+                self.sensors = [s for s in self.sensors if s['owner_pid'] != pid]
 
     def _tick_loop(self):
         last = time.time()
@@ -397,7 +468,6 @@ class GameServer:
             k = self.inputs.get(pid, {})
             moving = False
 
-            # --- В шкафу ---
             if p.in_locker is not None:
                 hide_now = k.get('hide', False)
                 if hide_now and not p.was_hide:
@@ -430,13 +500,35 @@ class GameServer:
                         p.x, p.y = self.map.locker_center(lidx)
                 p.was_hide = hide_now
 
-            # --- Таймеры ---
             for a in ('speed_boost', 'attack_cd', 'miss_slow',
-                      'stalker_cd', 'window_slow'):
+                      'stalker_cd', 'window_slow', 'item_cd'):
                 v = getattr(p, a)
                 if v > 0: setattr(p, a, v - 1)
             if p.char == JASON and p.invisible > 0:
                 p.invisible -= 1
+
+            # --- НОВОЕ: использование предмета ---
+            if (k.get('use_item') and p.item and not p.item_used
+                    and p.item_cd <= 0 and p.state != DEAD):
+                if p.item == 'adrenaline':
+                    p.speed_boost = max(p.speed_boost, 600)
+                    p.speed_mult = 2.0
+                    p.item_used = True
+                    p.item_cd = 30
+                elif p.item == 'gas_bomb':
+                    self.gas_clouds.append({
+                        'x': p.x, 'y': p.y,
+                        'radius': GAS_RADIUS, 'timer': GAS_DURATION
+                    })
+                    p.item_used = True
+                    p.item_cd = 30
+                elif p.item == 'sensor':
+                    self.sensors.append({
+                        'x': p.x, 'y': p.y,
+                        'owner_pid': pid, 'triggered': False
+                    })
+                    p.item_used = True
+                    p.item_cd = 30
 
             # --- Убийца: атака ---
             if p.is_killer and k.get('attack') and p.attack_cd <= 0:
@@ -450,11 +542,11 @@ class GameServer:
                         if o.state == HEALTHY:
                             o.state = WOUNDED
                             if o.char == ROTTEN:
-                                o.speed_boost = 300; o.speed_mult = 2.0
+                                o.speed_boost = max(o.speed_boost, 300)
+                                o.speed_mult = 2.0
                         elif o.state == WOUNDED:
                             o.state = DEAD
                         hit = True
-                # По шкафам
                 for lidx, locker in enumerate(self.map.lockers):
                     lcx = locker[0] + locker[2] / 2
                     lcy = locker[1] + locker[3] / 2
@@ -467,18 +559,17 @@ class GameServer:
                                 if o.state == HEALTHY:
                                     o.state = WOUNDED
                                     if o.char == ROTTEN:
-                                        o.speed_boost = 300; o.speed_mult = 2.0
+                                        o.speed_boost = max(o.speed_boost, 300)
+                                        o.speed_mult = 2.0
                                 elif o.state == WOUNDED:
                                     o.state = DEAD
                                 hit = True
                 if not hit: p.miss_slow = 60
 
-            # --- Сталкер ---
             if p.is_killer and k.get('stalker') and p.stalker_cd <= 0:
                 p.invisible = 300
                 p.stalker_cd = 900
 
-            # --- Медик: лечение ---
             if p.char == MEDIC and p.state != DEAD and k.get('heal') and not moving:
                 if p.heal_time == 0:
                     for op, o in self.players.items():
@@ -498,7 +589,6 @@ class GameServer:
             elif p.char == MEDIC and p.heal_time > 0 and not k.get('heal'):
                 p.heal_time = 0; p.heal_target = None
 
-            # --- Гнилой: самохил ---
             if p.char == ROTTEN and p.state == WOUNDED and k.get('self_heal'):
                 if p.self_heal_time == 0:
                     p.self_heal_start = (p.x, p.y)
@@ -514,6 +604,35 @@ class GameServer:
             elif p.char == ROTTEN and p.self_heal_time > 0:
                 p.self_heal_time = 0
 
+        # --- НОВОЕ: обновление газа ---
+        for gas in list(self.gas_clouds):
+            gas['timer'] -= 1
+            if gas['timer'] <= 0:
+                self.gas_clouds.remove(gas)
+
+        # --- НОВОЕ: обновление датчиков ---
+        for sensor in self.sensors:
+            sensor['triggered'] = False
+            for pid, p in self.players.items():
+                if p.is_killer and p.state != DEAD:
+                    if dist((p.x, p.y), (sensor['x'], sensor['y'])) < SENSOR_RANGE:
+                        sensor['triggered'] = True
+                        break
+
+        # --- НОВОЕ: вычисление in_gas и sensor_triggered ---
+        for pid, p in self.players.items():
+            p.in_gas = False
+            for gas in self.gas_clouds:
+                if dist((p.x, p.y), (gas['x'], gas['y'])) < gas['radius']:
+                    p.in_gas = True
+                    break
+            p.sensor_triggered = False
+            if p.item == 'sensor':
+                for sensor in self.sensors:
+                    if sensor['owner_pid'] == pid and sensor['triggered']:
+                        p.sensor_triggered = True
+                        break
+
         alive = [p for p in self.players.values() if not p.is_killer and p.state != DEAD]
         has_killer = any(p.is_killer for p in self.players.values())
         if has_killer and not alive:
@@ -528,6 +647,8 @@ class GameServer:
                 'started': self.started,
                 'game_over': self.game_over,
                 'winner': self.winner,
+                'gas_clouds': list(self.gas_clouds),
+                'sensors': list(self.sensors),
             }
         pkt = pickle.dumps(data)
         framed = struct.pack('!I', len(pkt)) + pkt
@@ -539,6 +660,14 @@ class GameServer:
         self.running = False
         try: self.sock.close()
         except Exception: pass
+        for pid, c in list(self.clients.items()):
+            try: c.close()
+            except Exception: pass
+        self.clients.clear()
+        self.players.clear()
+        self.inputs.clear()
+        self.gas_clouds.clear()
+        self.sensors.clear()
 
 # ============ КЛИЕНТ ============
 class GameClient:
@@ -548,6 +677,8 @@ class GameClient:
         self.started = False; self.game_over = False
         self.winner = None; self.running = False
         self.error = None
+        self.gas_clouds = []
+        self.sensors = []
 
     def connect(self, host, char):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -604,6 +735,8 @@ class GameClient:
                         self.started = m['started']
                         self.game_over = m['game_over']
                         self.winner = m['winner']
+                        self.gas_clouds = m.get('gas_clouds', [])
+                        self.sensors = m.get('sensors', [])
             except Exception:
                 break
 
@@ -613,6 +746,10 @@ class GameClient:
 
     def send_start(self):
         try: send_framed(self.sock, {'type': 'start'})
+        except Exception: pass
+
+    def send_item(self, item):
+        try: send_framed(self.sock, {'type': 'set_item', 'item': item})
         except Exception: pass
 
     def close(self):
@@ -756,10 +893,41 @@ class GameScreen(Screen):
         self.container.add_widget(self.status_label)
         self.lobby_widgets.append(self.status_label)
 
+        # НОВОЕ: выбор предмета в лобби
+        self.selected_item = None
+        self.item_buttons = []
+        self.item_label = Label(text="Выберите предмет:",
+                                font_size=dp(16), bold=True,
+                                color=C_WHITE,
+                                size_hint=(1, None), height=dp(30),
+                                pos_hint={'x': 0.02, 'top': 0.58})
+        self.container.add_widget(self.item_label)
+        self.lobby_widgets.append(self.item_label)
+
+        for i, item_key in enumerate(ITEMS_LOBBY):
+            btn = Button(text=ITEMS_LOBBY[item_key],
+                         font_size=dp(13), bold=True,
+                         size_hint=(0.30, None), height=dp(75),
+                         pos_hint={'x': 0.02 + i * 0.32, 'top': 0.55},
+                         background_normal='',
+                         background_color=ITEM_COLORS[item_key])
+            btn.bind(on_press=lambda *a, it=item_key: self.select_item(it))
+            self.container.add_widget(btn)
+            self.lobby_widgets.append(btn)
+            self.item_buttons.append(btn)
+
+        # Поле для кнопки предмета в игре
+        self.item_btn = None
         self.game_widget = None
         self.action_buttons = []
         self._tick_event = None
         self.nav_label = None
+
+    def select_item(self, item):
+        if self.client.started:
+            return
+        self.selected_item = item
+        self.client.send_item(item)
 
     def on_enter(self):
         if not self._tick_event:
@@ -774,9 +942,25 @@ class GameScreen(Screen):
         if not self.in_game and self.client.started:
             self._switch_to_game()
         if self.in_game:
+            me = self.client.players.get(self.client.pid)
+            if me and me.get('item_used'):
+                self.action_keys.pop('use_item', None)
             combined = dict(self.move_keys)
             combined.update(self.action_keys)
             self.client.send_input(combined)
+            # Обновление кнопки предмета
+            if self.item_btn is not None and me:
+                if me.get('item_used'):
+                    self.item_btn.disabled = True
+                    if me.get('item') == 'sensor' and me.get('sensor_triggered'):
+                        self.item_btn.background_color = (1.0, 0.1, 0.1, 1)
+                    else:
+                        self.item_btn.background_color = (0.3, 0.3, 0.3, 1)
+                elif me.get('item') == 'sensor' and me.get('sensor_triggered'):
+                    self.item_btn.background_color = (1.0, 0.1, 0.1, 1)
+                else:
+                    self.item_btn.background_color = ITEM_COLORS.get(
+                        me.get('item'), (0.5, 0.5, 0.5, 1))
             if self.game_widget:
                 self.game_widget.redraw()
             if self.client.game_over:
@@ -799,6 +983,26 @@ class GameScreen(Screen):
                 f"Ваш IP: {ip}  |  Игроков: {len(self.client.players)}/4")
         else:
             self.status_label.text = "Ждём хоста..."
+
+        # НОВОЕ: показ/скрытие выбора предмета
+        me = self.client.players.get(self.client.pid)
+        if me is None or me['is_killer']:
+            self.item_label.opacity = 0
+            for b in self.item_buttons:
+                b.opacity = 0
+                b.disabled = True
+        else:
+            if self.selected_item is None and me.get('item'):
+                self.selected_item = me['item']
+            self.item_label.opacity = 1
+            for item_key, b in zip(ITEMS_LOBBY.keys(), self.item_buttons):
+                b.opacity = 1
+                b.disabled = False
+                if self.selected_item == item_key:
+                    b.background_color = ITEM_COLORS[item_key]
+                else:
+                    c = ITEM_COLORS[item_key]
+                    b.background_color = (c[0] * 0.4, c[1] * 0.4, c[2] * 0.4, 1)
 
     def _switch_to_game(self):
         self.in_game = True
@@ -839,11 +1043,23 @@ class GameScreen(Screen):
                                        height=dp(22),
                                        pos_hint={'x': 0.02, 'top': 0.86})
                 self.container.add_widget(self.nav_label)
+                if me.get('item'):
+                    self._make_btn(ITEMS_HUD[me['item']], 0.54, 'use_item',
+                                   ITEM_COLORS[me['item']])
+                    self.item_btn = self.action_buttons[-1]
             elif me['char'] == ROTTEN:
                 self._make_btn("САМОХИЛ", 0.10, 'self_heal', C_GREEN)
                 self._make_btn("СПРЯТ", 0.32, 'hide', C_GRAY)
+                if me.get('item'):
+                    self._make_btn(ITEMS_HUD[me['item']], 0.54, 'use_item',
+                                   ITEM_COLORS[me['item']])
+                    self.item_btn = self.action_buttons[-1]
             elif me['char'] == ATHLETE:
                 self._make_btn("СПРЯТ", 0.10, 'hide', C_GRAY)
+                if me.get('item'):
+                    self._make_btn(ITEMS_HUD[me['item']], 0.32, 'use_item',
+                                   ITEM_COLORS[me['item']])
+                    self.item_btn = self.action_buttons[-1]
 
     def _make_btn(self, text, y, key, color):
         btn = Button(text=text, font_size=dp(14), bold=True,
@@ -954,49 +1170,102 @@ class GameWidget(Widget):
             Color(*C_DGREEN)
             Rectangle(pos=self.pos, size=self.size)
 
+            # Деревья
             for tx, ty, tr in self.game_map.trees:
                 sx, sy = w2s(tx, ty)
                 r = tr * zoom
                 if -r < sx < self.width + r and -r < sy < self.height + r:
-                    Color(0.22, 0.55, 0.22)
-                    Ellipse(pos=(sx - r, sy - r), size=(r * 2, r * 2))
-                    Color(0.08, 0.27, 0.08)
-                    Line(circle=(sx, sy, r), width=2)
+                    if has_sprite('tree'):
+                        Color(1, 1, 1, 1)
+                        Rectangle(source=SPRITES['tree'],
+                                  pos=(sx - r, sy - r), size=(r * 2, r * 2))
+                    else:
+                        Color(0.22, 0.55, 0.22)
+                        Ellipse(pos=(sx - r, sy - r), size=(r * 2, r * 2))
+                        Color(0.08, 0.27, 0.08)
+                        Line(circle=(sx, sy, r), width=2)
 
+            # Окна
             for w in self.game_map.windows:
                 sx, sy = w2s(w[0], w[1])
                 sw, sh = w[2] * zoom, w[3] * zoom
                 if sx < self.width and sy < self.height and sx + sw > 0 and sy + sh > 0:
-                    Color(*C_CYAN)
-                    Rectangle(pos=(sx, sy), size=(sw, sh))
-                    Color(*C_WHITE)
-                    Line(rectangle=(sx, sy, sw, sh), width=2)
+                    if has_sprite('window'):
+                        Color(1, 1, 1, 1)
+                        Rectangle(source=SPRITES['window'],
+                                  pos=(sx, sy), size=(sw, sh))
+                    else:
+                        Color(*C_CYAN)
+                        Rectangle(pos=(sx, sy), size=(sw, sh))
+                        Color(*C_WHITE)
+                        Line(rectangle=(sx, sy, sw, sh), width=2)
 
+            # Шкафы
             for l in self.game_map.lockers:
                 sx, sy = w2s(l[0], l[1])
                 sw, sh = l[2] * zoom, l[3] * zoom
                 if sx < self.width and sy < self.height and sx + sw > 0 and sy + sh > 0:
-                    Color(*C_LOCKER)
-                    Rectangle(pos=(sx, sy), size=(sw, sh))
-                    Color(*C_LOCKER_EDGE)
-                    Line(rectangle=(sx, sy, sw, sh), width=2)
-                    Color(0.9, 0.85, 0.4)
-                    Line(circle=(sx + sw * 0.75, sy + sh * 0.5, sw * 0.1), width=2)
+                    if has_sprite('locker'):
+                        Color(1, 1, 1, 1)
+                        Rectangle(source=SPRITES['locker'],
+                                  pos=(sx, sy), size=(sw, sh))
+                    else:
+                        Color(*C_LOCKER)
+                        Rectangle(pos=(sx, sy), size=(sw, sh))
+                        Color(*C_LOCKER_EDGE)
+                        Line(rectangle=(sx, sy, sw, sh), width=2)
+                        Color(0.9, 0.85, 0.4)
+                        Line(circle=(sx + sw * 0.75, sy + sh * 0.5, sw * 0.1), width=2)
 
+            # Стены
             for w in self.game_map.walls:
                 sx, sy = w2s(w[0], w[1])
                 sw, sh = w[2] * zoom, w[3] * zoom
                 if sx < self.width and sy < self.height and sx + sw > 0 and sy + sh > 0:
-                    Color(*C_BROWN)
-                    Rectangle(pos=(sx, sy), size=(sw, sh))
-                    Color(*C_LBROWN)
-                    Line(rectangle=(sx, sy, sw, sh), width=2)
+                    if has_sprite('wall'):
+                        Color(1, 1, 1, 1)
+                        Rectangle(source=SPRITES['wall'],
+                                  pos=(sx, sy), size=(sw, sh))
+                    else:
+                        Color(*C_BROWN)
+                        Rectangle(pos=(sx, sy), size=(sw, sh))
+                        Color(*C_LBROWN)
+                        Line(rectangle=(sx, sy, sw, sh), width=2)
 
+            # НОВОЕ: датчики на карте
+            for sensor in self.client.sensors:
+                sx, sy = w2s(sensor['x'], sensor['y'])
+                if -25 < sx < self.width + 25 and -25 < sy < self.height + 25:
+                    size_px = 16 * zoom
+                    if sensor['triggered']:
+                        Color(1, 0.1, 0.1, 0.95)
+                    else:
+                        Color(0.9, 0.7, 0.2, 0.9)
+                    Ellipse(pos=(sx - size_px / 2, sy - size_px / 2),
+                            size=(size_px, size_px))
+                    Color(1, 1, 1, 0.9)
+                    Line(circle=(sx, sy, size_px / 2), width=2)
+
+            # НОВОЕ: газовые облака
+            for gas in self.client.gas_clouds:
+                sx, sy = w2s(gas['x'], gas['y'])
+                r = gas['radius'] * zoom
+                if -r < sx < self.width + r and -r < sy < self.height + r:
+                    # Плавное затухание к концу
+                    ratio = min(1.0, gas['timer'] / 60.0)
+                    Color(0.4, 0.9, 0.4, 0.35 * ratio)
+                    Ellipse(pos=(sx - r, sy - r), size=(r * 2, r * 2))
+                    Color(0.2, 0.6, 0.2, 0.85 * ratio)
+                    Line(circle=(sx, sy, r), width=3)
+
+            # Игроки
             for pid, p in self.client.players.items():
                 if p['state'] == DEAD: continue
                 if p.get('in_locker') and pid != self.client.pid:
                     continue
                 if p['is_killer'] and p['invisible'] and pid != self.client.pid:
+                    continue
+                if p.get('in_gas') and pid != self.client.pid:
                     continue
 
                 sx, sy = w2s(p['x'], p['y'])
@@ -1009,16 +1278,29 @@ class GameWidget(Widget):
                     alpha = 0.3
                 if pid == self.client.pid and me.get('in_locker'):
                     alpha = 0.5
+                if pid == self.client.pid and me.get('in_gas'):
+                    alpha = 0.6
 
-                col = CHAR_COLORS[p['char']]
-                if p['state'] == WOUNDED:
-                    col = (min(1, col[0] + 0.3), col[1] * 0.5, col[2] * 0.5)
+                char_key = p['char']
+                if has_sprite(char_key):
+                    Color(1, 1, 1, alpha)
+                    Rectangle(source=SPRITES[char_key],
+                              pos=(sx - size_px / 2, sy - size_px / 2),
+                              size=(size_px, size_px))
+                else:
+                    col = CHAR_COLORS[char_key]
+                    if p['state'] == WOUNDED:
+                        col = (min(1, col[0] + 0.3), col[1] * 0.5, col[2] * 0.5)
+                    Color(col[0], col[1], col[2], alpha)
+                    Ellipse(pos=(sx - size_px / 2, sy - size_px / 2),
+                            size=(size_px, size_px))
+                    Color(1, 1, 1, alpha)
+                    Line(circle=(sx, sy, size_px / 2), width=2)
 
-                Color(col[0], col[1], col[2], alpha)
-                Ellipse(pos=(sx - size_px / 2, sy - size_px / 2),
-                        size=(size_px, size_px))
-                Color(1, 1, 1, alpha)
-                Line(circle=(sx, sy, size_px / 2), width=2)
+                if p['state'] == WOUNDED and has_sprite(char_key):
+                    Color(1, 0.15, 0.15, 0.45 * alpha)
+                    Ellipse(pos=(sx - size_px / 2, sy - size_px / 2),
+                            size=(size_px, size_px))
 
                 if p.get('healing'):
                     Color(*C_YELLOW)
@@ -1027,6 +1309,7 @@ class GameWidget(Widget):
                     Color(*C_GREEN)
                     Line(circle=(sx, sy, size_px / 2 + 8), width=3)
 
+            # Джойстик
             if self.joystick_active and self.joystick_center:
                 cx, cy = self.joystick_center
                 Color(1, 1, 1, 0.25)
@@ -1040,6 +1323,7 @@ class GameWidget(Widget):
                     Ellipse(pos=(cx + dx - dp(22), cy + dy - dp(22)),
                             size=(dp(44), dp(44)))
 
+        # HUD
         if hasattr(self.screen, 'timer_label'):
             t = int(max(0, self.client.time_left))
             m, s = divmod(t, 60)
@@ -1085,6 +1369,14 @@ class KillerApp(App):
         self.pending_ip = "127.0.0.1"
         self._connecting = False
         self._conn_popup = None
+
+        print("=== СПРАЙТЫ ===")
+        for name in SPRITE_FILES:
+            if SPRITES[name]:
+                print(f"  [OK] {name}: {SPRITE_FILES[name]}")
+            else:
+                print(f"  [--] {name}: не найдено (цветной круг/квадрат)")
+        print("===============")
 
         self.sm = ScreenManager()
         self.sm.add_widget(MenuScreen(self, name='menu'))
@@ -1159,7 +1451,32 @@ class KillerApp(App):
     def _start_host(self, char):
         self._connecting = True
         self._show_connecting('Запуск сервера...')
-        self.server = GameServer(PORT)
+
+        if self.server:
+            try: self.server.stop()
+            except Exception: pass
+            self.server = None
+
+        server = None
+        last_err = None
+        for _ in range(5):
+            try:
+                server = GameServer(PORT)
+                break
+            except OSError as e:
+                last_err = e
+                time.sleep(0.25)
+
+        if server is None:
+            self._hide_connecting()
+            self._connecting = False
+            self.sm.current = 'menu'
+            self._show_error(
+                f"Не удалось занять порт {PORT}:\n{last_err}\n\n"
+                "Подожди 2-3 секунды и попробуй снова.")
+            return
+
+        self.server = server
         self.server.start()
 
         def worker():
