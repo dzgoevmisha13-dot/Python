@@ -1,0 +1,1929 @@
+import socket, threading, pickle, time, random, math, sys, os, struct
+
+from kivy.app import App
+from kivy.uix.screenmanager import ScreenManager, Screen
+from kivy.uix.widget import Widget
+from kivy.uix.button import Button
+from kivy.uix.label import Label
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.textinput import TextInput
+from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.popup import Popup
+from kivy.graphics import Color, Rectangle, Ellipse, Line
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.metrics import dp
+
+# ============ СПРАЙТЫ ============
+ASSETS_DIR = 'assets'
+SPRITE_FILES = {
+    'jason':   f'{ASSETS_DIR}/jason.png',
+    'cry':     f'{ASSETS_DIR}/cry.png',
+    'rotten':  f'{ASSETS_DIR}/rotten.png',
+    'athlete': f'{ASSETS_DIR}/athlete.png',
+    'medic':   f'{ASSETS_DIR}/medic.png',
+    'droner':  f'{ASSETS_DIR}/droner.png',
+    'wall':    f'{ASSETS_DIR}/wall.png',
+    'window':  f'{ASSETS_DIR}/window.png',
+    'locker':  f'{ASSETS_DIR}/locker.png',
+    'tree':    f'{ASSETS_DIR}/tree.png',
+}
+SPRITES = {k: (v if os.path.exists(v) else None) for k, v in SPRITE_FILES.items()}
+
+def has_sprite(name):
+    return SPRITES.get(name) is not None
+
+# ============ ФРЕЙМИНГ ============
+def send_framed(sock, obj):
+    data = pickle.dumps(obj)
+    sock.sendall(struct.pack('!I', len(data)) + data)
+
+def extract_framed(buf):
+    if len(buf) < 4: return None, buf
+    length = struct.unpack('!I', buf[:4])[0]
+    if len(buf) < 4 + length: return None, buf
+    return buf[4:4 + length], buf[4 + length:]
+
+# ============ ПРЕДМЕТЫ ============
+ITEMS_LOBBY = {
+    'adrenaline': 'Адреналин',
+    'sensor': 'Датчик',
+    'gas_bomb': 'Газ. бомба',
+    'book': 'Учебник',
+}
+ITEMS_HUD = {
+    'adrenaline': 'АДРЕН',
+    'sensor': 'ДАТЧ',
+    'gas_bomb': 'ГАЗ',
+    'book': 'КНИГА',
+}
+ITEM_COLORS = {
+    'adrenaline': (0.2, 0.5, 0.9, 1),
+    'sensor': (0.9, 0.7, 0.2, 1),
+    'gas_bomb': (0.3, 0.7, 0.3, 1),
+    'book': (0.55, 0.35, 0.7, 1),
+}
+# Малые значки на карте
+ITEM_MAP_COLORS = {
+    'adrenaline': (0.2, 0.5, 0.9, 1),
+    'sensor': (0.9, 0.7, 0.2, 1),
+    'gas_bomb': (0.3, 0.7, 0.3, 1),
+    'book': (0.55, 0.35, 0.7, 1),
+}
+
+# ============ КОНСТАНТЫ ============
+MAP_W, MAP_H = 2400, 1800
+PLAYER_SIZE = 40
+SURV_SPEED = 3.0
+KILLER_SPEED = 6.0
+WINDOW_SLOW_SPEED = 2.8
+WOUNDED_SPEED = 2.2
+GAME_DURATION = 300.0
+PORT = 5555
+
+WALL_THICK = 25
+WINDOW_THICK = 25
+WINDOW_LEN = 80
+LOCKER_W = 40
+LOCKER_H = 60
+PIPE_THICK = 20
+
+GAS_RADIUS = 200
+GAS_DURATION = 300
+SENSOR_RANGE = 250       # УВЕЛИЧЕНО (было 150)
+
+# Блок Спортсмена
+BLOCK_DURATION = 180
+BLOCK_CD = 600
+BLOCK_SPEED_MULT = 0.5
+BLOCK_KILLER_SLOW_SPEED = 2.0
+BLOCK_KILLER_SLOW_DURATION = 300
+BLOCK_KILLER_ATTACK_LOCK = 300
+
+# Разлом Джэйсона
+RAZLOM_RANGE = 80
+RAZLOM_SLOW_SPEED = 2.5
+RAZLOM_SLOW_DURATION = 300
+RAZLOM_CD = 1800
+
+# Крик — Ускорение
+CRY_SPEED_MULT = 1.5
+CRY_SPEED_DURATION = 180
+CRY_SPEED_CD = 1200
+
+# Крик — Скример
+SCREAMER_RADIUS = 600
+SCREAMER_DURATION = 180
+SCREAMER_CD = 1200
+
+# Дрон Дронщика
+DRONE_SPEED = 8.0
+DRONE_DURATION = 600
+DRONE_CD = 1800
+DRONE_GAS_RADIUS = 200
+DRONE_GAS_DURATION = 300
+
+# Учебник
+BOOK_CD_MULT = 0.7
+BOOK_HEAL_SAVE = 60
+
+# Спавн предметов
+ITEM_SPAWN_INTERVAL = 30
+
+# Труба
+PIPE_GAS_RADIUS = 200
+PIPE_GAS_DURATION = 1200
+PIPE_DESTROY_RANGE = 90
+
+# Персонажи
+ROTTEN, ATHLETE, MEDIC, DRONER, JASON, CRY = (
+    "rotten", "athlete", "medic", "droner", "jason", "cry")
+SURVIVOR_CHARS = [ROTTEN, ATHLETE, MEDIC, DRONER]
+KILLER_CHARS = [JASON, CRY]
+
+CHAR_NAMES = {
+    ROTTEN: "Гнилой", ATHLETE: "Спортсмен", MEDIC: "Медик",
+    DRONER: "Дронщик", JASON: "Джэйсон", CRY: "Крик",
+}
+CHAR_DESC = {
+    ROTTEN: "Урон → ×2 скор. 5с. Самохил (только ранен): стоять 5с",
+    ATHLETE: "+20% скор., +30% ранен. Блок 3с неуязвим. Удар в блок карает убийцу",
+    MEDIC: "Лечит раненого 5с. Навигатор к раненому",
+    DRONER: "Дрон: управляй им 10с. Потом газ 5с. КД 30с",
+    JASON: "Скорость ×2. Сталкер 5с (КД 15с). Разлом: ломает стену/окно, потом -скор 5с",
+    CRY: "Ускорение ×1.5 на 3с (КД 20с). Скример: инвертирует управление выжившим",
+}
+HEALTHY, WOUNDED, DEAD = "healthy", "wounded", "dead"
+
+CHAR_COLORS = {
+    ROTTEN: (0.51, 0.63, 0.31), ATHLETE: (0.27, 0.59, 0.86),
+    MEDIC: (0.82, 0.31, 0.31), DRONER: (0.7, 0.7, 0.3),
+    JASON: (0.27, 0.08, 0.08), CRY: (0.5, 0.1, 0.4),
+}
+CHAR_DEFAULT_ITEM = {
+    ROTTEN: 'gas_bomb',
+    ATHLETE: 'adrenaline',
+    MEDIC: 'book',
+    DRONER: 'sensor',
+}
+
+C_GREEN = (0.22, 0.55, 0.22); C_DGREEN = (0.08, 0.27, 0.08)
+C_BROWN = (0.47, 0.29, 0.16); C_LBROWN = (0.65, 0.45, 0.29)
+C_LOCKER = (0.55, 0.35, 0.2); C_LOCKER_EDGE = (0.75, 0.55, 0.35)
+C_PIPE = (0.5, 0.5, 0.55); C_PIPE_EDGE = (0.7, 0.7, 0.75)
+C_RED = (0.78, 0.18, 0.18); C_GRAY = (0.4, 0.4, 0.4)
+C_YELLOW = (0.94, 0.86, 0.35); C_ORANGE = (1.0, 0.59, 0.2)
+C_CYAN = (0.47, 0.78, 0.86); C_DARK = (0.1, 0.1, 0.1)
+C_WHITE = (1, 1, 1); C_BLACK = (0, 0, 0)
+
+# ============ УТИЛИТЫ ============
+def rect_col(r1, r2):
+    return (r1[0] < r2[0] + r2[2] and r1[0] + r1[2] > r2[0] and
+            r1[1] < r2[1] + r2[3] and r1[1] + r1[3] > r2[1])
+
+def dist(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+def point_to_rect_dist(px, py, r):
+    rx, ry, rw, rh = r
+    cx = max(rx, min(px, rx + rw))
+    cy = max(ry, min(py, ry + rh))
+    return math.hypot(px - cx, py - cy)
+
+def is_zero_rect(r):
+    if r is None: return True
+    return r[0] == 0 and r[1] == 0 and r[2] == 0 and r[3] == 0
+
+def is_border_wall(w):
+    x, y, ww, hh = w
+    return x == 0 or y == 0 or x + ww == MAP_W or y + hh == MAP_H
+
+def get_local_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(('8.8.8.8', 80))
+        ip = s.getsockname()[0]; s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+def make_cross(cx, cy, size, thick):
+    h = thick / 2; s = size / 2
+    return [(cx - h, cy - s, thick, s - h), (cx - h, cy + h, thick, s - h),
+            (cx - s, cy - h, s - h, thick), (cx + h, cy - h, s - h, thick),
+            (cx - h, cy - h, thick, thick)]
+
+def has_los(game_map, x1, y1, x2, y2):
+    d = math.hypot(x2 - x1, y2 - y1)
+    if d < 1: return True
+    steps = int(d / 25) + 1
+    for i in range(1, steps):
+        t = i / steps
+        px = x1 + (x2 - x1) * t
+        py = y1 + (y2 - y1) * t
+        if game_map.check_walls(px, py, 6): return False
+    return True
+
+# ============ КАРТА ============
+class GameMap:
+    def __init__(self):
+        self.walls = []; self.windows = []; self.lockers = []
+        self.pipes = []; self.trees = []
+        self.generate()
+
+    def _free(self, r):
+        for w in self.walls:
+            if not is_zero_rect(w) and rect_col(r, w): return False
+        for w in self.windows:
+            if not is_zero_rect(w) and rect_col(r, w): return False
+        for l in self.lockers:
+            if rect_col(r, l): return False
+        return True
+
+    def _add_wall(self, r):
+        if self._free(r): self.walls.append(r); return True
+        return False
+
+    def _add_window(self, r):
+        if self._free(r): self.windows.append(r); return True
+        return False
+
+    def _add_locker(self, r):
+        if self._free(r): self.lockers.append(r); return True
+        return False
+
+    def _add_cross(self, cx, cy, size, thick):
+        parts = make_cross(cx, cy, size, thick)
+        for part in parts:
+            if not self._free(part): return False
+        for part in parts: self.walls.append(part)
+        return True
+
+    def generate(self):
+        rnd = random.Random(42)
+        t = 40
+        self.walls += [(0, 0, MAP_W, t), (0, MAP_H - t, MAP_W, t),
+                       (0, 0, t, MAP_H), (MAP_W - t, 0, t, MAP_H)]
+        for x in [450, 950, 1450, 1950]:
+            self._add_wall((x, 200, WALL_THICK, 350))
+            self._add_window((x, 550, WINDOW_THICK, 150))
+            self._add_wall((x, 700, WALL_THICK, 350))
+            self._add_window((x, 1050, WINDOW_THICK, 150))
+            self._add_wall((x, 1200, WALL_THICK, 350))
+        HORIZ_Y = 1400
+        for bay_x0, bay_x1 in [(500, 925), (1000, 1425), (1500, 1925)]:
+            seg_w = (bay_x1 - bay_x0 - 150) // 2
+            self._add_wall((bay_x0, HORIZ_Y, seg_w, WALL_THICK))
+            self._add_window((bay_x0 + seg_w, HORIZ_Y, 150, WINDOW_THICK))
+            self._add_wall((bay_x0 + seg_w + 150, HORIZ_Y, seg_w, WALL_THICK))
+        self._add_cross(700, 400, 140, WALL_THICK)
+        self._add_cross(1250, 850, 140, WALL_THICK)
+        locker_spots = [
+            (450 - LOCKER_W - 5, 250), (950 - LOCKER_W - 5, 250),
+            (450 + WALL_THICK + 5, 1450), (1450 - LOCKER_W - 5, 250),
+            (950 + WALL_THICK + 5, 1450), (950 - LOCKER_W - 5, 800),
+            (1450 - LOCKER_W - 5, 800), (1950 - LOCKER_W - 5, 800),
+        ]
+        for lx, ly in locker_spots:
+            self._add_locker((lx, ly, LOCKER_W, LOCKER_H))
+        # ТРУБЫ — 3 штуки, горизонтальные, касаются двух вертикальных стен
+        # Стена x=450 (правая грань 475) <-> Стена x=950 (левая грань 950)
+        self.pipes.append((475, 1000, 475, PIPE_THICK))    # 475..950
+        self.pipes.append((975, 1000, 475, PIPE_THICK))    # 975..1450
+        self.pipes.append((1475, 1000, 475, PIPE_THICK))   # 1475..1950
+        for _ in range(70):
+            tx = rnd.randint(80, MAP_W - 80); ty = rnd.randint(80, MAP_H - 80)
+            self.trees.append((tx, ty, rnd.randint(14, 26)))
+
+    def check_walls(self, x, y, sz):
+        r = (x - sz / 2, y - sz / 2, sz, sz)
+        return any(not is_zero_rect(w) and rect_col(r, w) for w in self.walls)
+
+    def check_windows(self, x, y, sz):
+        r = (x - sz / 2, y - sz / 2, sz, sz)
+        return any(not is_zero_rect(w) and rect_col(r, w) for w in self.windows)
+
+    def check_lockers(self, x, y, sz):
+        r = (x - sz / 2, y - sz / 2, sz, sz)
+        return any(rect_col(r, l) for l in self.lockers)
+
+    def check_pipes(self, x, y, sz):
+        r = (x - sz / 2, y - sz / 2, sz, sz)
+        return any(not is_zero_rect(p) and rect_col(r, p) for p in self.pipes)
+
+    def can_move(self, x, y, is_killer, sz):
+        if self.check_walls(x, y, sz): return False
+        if self.check_lockers(x, y, sz): return False
+        if is_killer and self.check_pipes(x, y, sz): return False
+        if x < sz / 2 or x > MAP_W - sz / 2 or y < sz / 2 or y > MAP_H - sz / 2:
+            return False
+        return True
+
+    def move(self, x, y, dx, dy, is_killer, sz):
+        if self.can_move(x + dx, y + dy, is_killer, sz): return x + dx, y + dy
+        if self.can_move(x + dx, y, is_killer, sz): return x + dx, y
+        if self.can_move(x, y + dy, is_killer, sz): return x, y + dy
+        return x, y
+
+    def nearest_free(self, x, y, is_killer, sz):
+        if self.can_move(x, y, is_killer, sz): return x, y
+        for r in range(40, 800, 40):
+            for dx in range(-r, r + 1, 40):
+                for dy in range(-r, r + 1, 40):
+                    if abs(dx) != r and abs(dy) != r: continue
+                    nx, ny = x + dx, y + dy
+                    if self.can_move(nx, ny, is_killer, sz): return nx, ny
+        return x, y
+
+    def find_locker_near(self, x, y, radius=70):
+        best, best_d = None, radius
+        for i, l in enumerate(self.lockers):
+            cx = l[0] + l[2] / 2; cy = l[1] + l[3] / 2
+            d = math.hypot(x - cx, y - cy)
+            if d < best_d: best_d = d; best = i
+        return best
+
+    def find_pipe_near(self, x, y, radius=90):
+        best, best_d = None, radius
+        for i, p in enumerate(self.pipes):
+            if is_zero_rect(p): continue
+            d = point_to_rect_dist(x, y, p)
+            if d < best_d: best_d = d; best = i
+        return best
+
+    def locker_center(self, idx):
+        l = self.lockers[idx]
+        return l[0] + l[2] / 2, l[1] + l[3] / 2
+
+# ============ ИГРОК ============
+class Player:
+    def __init__(self, pid, char, x, y):
+        self.pid = pid; self.char = char
+        self.x, self.y = x, y
+        self.state = HEALTHY
+        self.is_killer = (char in KILLER_CHARS)
+        self.speed_boost = 0; self.speed_mult = 1.0
+        self.invisible = 0
+        self.attack_cd = 0; self.miss_slow = 0; self.stalker_cd = 0
+        self.window_slow = 0
+        self.heal_time = 0; self.heal_target = None; self.heal_start = (0, 0)
+        self.self_heal_time = 0; self.self_heal_start = (0, 0)
+        self.was_in_window = False
+        self.in_locker = None; self.was_hide = False
+        self.was_destroy = False
+        self.item = None; self.item_used = False; self.item_cd = 0
+        self.sensor_triggered = False; self.in_gas = False
+        # Блок
+        self.block_time = 0; self.block_cd = 0
+        self.block_killer_slow = 0; self.was_block = False
+        # Разлом
+        self.razlom_cd = 0; self.razlom_slow = 0; self.was_razlom = False
+        # Крик
+        self.cry_speed_cd = 0; self.was_cry_speed = False
+        self.cry_screamer_cd = 0; self.was_cry_screamer = False
+        self.input_invert = 0
+        # Дрон
+        self.drone_active = False
+        self.drone_x = 0; self.drone_y = 0
+        self.drone_time = 0; self.drone_cd = 0; self.was_drone = False
+
+    def has_book(self):
+        return self.item == 'book'
+
+    def get_speed(self):
+        if self.is_killer:
+            s = KILLER_SPEED
+            if self.miss_slow > 0: s *= 0.8
+            if self.window_slow > 0: s = min(s, WINDOW_SLOW_SPEED)
+            if self.block_killer_slow > 0: s = min(s, BLOCK_KILLER_SLOW_SPEED)
+            if self.razlom_slow > 0: s = min(s, RAZLOM_SLOW_SPEED)
+        else:
+            s = WOUNDED_SPEED if self.state == WOUNDED else SURV_SPEED
+            if self.char == ATHLETE:
+                s *= 1.2
+                if self.state == WOUNDED: s *= 1.3
+                if self.block_time > 0: s *= BLOCK_SPEED_MULT
+        if self.speed_boost > 0: s *= self.speed_mult
+        return s
+
+    def net(self):
+        return {
+            'pid': self.pid, 'char': self.char, 'x': self.x, 'y': self.y,
+            'state': self.state, 'is_killer': self.is_killer,
+            'invisible': (self.invisible > 0) if self.is_killer else False,
+            'healing': self.heal_time > 0,
+            'in_locker': self.in_locker is not None,
+            'self_healing': self.self_heal_time > 0,
+            'item': self.item, 'item_used': self.item_used,
+            'sensor_triggered': self.sensor_triggered,
+            'in_gas': self.in_gas,
+            'blocking': self.block_time > 0,
+            'block_ready': (self.block_cd <= 0 and self.block_time == 0),
+            'razlom_ready': (self.razlom_cd <= 0),
+            'cry_speed_ready': (self.cry_speed_cd <= 0),
+            'cry_screamer_ready': (self.cry_screamer_cd <= 0),
+            'drone_active': self.drone_active,
+            'drone_x': self.drone_x, 'drone_y': self.drone_y,
+            'drone_ready': (self.drone_cd <= 0 and not self.drone_active),
+            'inverted': self.input_invert > 0,
+        }
+
+# ============ СЕРВЕР ============
+class GameServer:
+    def __init__(self, port=PORT):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try: self.sock.bind(('0.0.0.0', port))
+        except OSError:
+            self.sock.close(); raise
+        self.sock.listen(6)
+        self.clients = {}; self.players = {}; self.inputs = {}
+        self.lock = threading.Lock()
+        self.running = True; self.next_pid = 1
+        self.started = False; self.game_over = False; self.winner = None
+        self.time_left = GAME_DURATION
+        self.spawn_survivor = 0
+        self.map = GameMap()
+        self.gas_clouds = []
+        self.sensors = []
+        self.map_items = []
+        self._next_item_spawn = ITEM_SPAWN_INTERVAL
+        self._next_item_id = 1
+        self._last_sig = None
+
+    def start(self):
+        threading.Thread(target=self._accept_loop, daemon=True).start()
+        threading.Thread(target=self._tick_loop, daemon=True).start()
+
+    def _accept_loop(self):
+        self.sock.settimeout(0.3)
+        while self.running:
+            try:
+                conn, _ = self.sock.accept()
+                threading.Thread(target=self._client, args=(conn,), daemon=True).start()
+            except socket.timeout: continue
+            except Exception: break
+
+    def _client(self, conn):
+        pid = None; buf = b''
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            conn.settimeout(10)
+            msg_bytes = None
+            while msg_bytes is None:
+                data = conn.recv(4096)
+                if not data: conn.close(); return
+                buf += data
+                msg_bytes, buf = extract_framed(buf)
+            msg = pickle.loads(msg_bytes)
+            if msg['type'] != 'join': conn.close(); return
+            with self.lock:
+                pid = self.next_pid; self.next_pid += 1
+                is_killer = msg['char'] in KILLER_CHARS
+                killers = sum(1 for p in self.players.values() if p.is_killer)
+                survs = sum(1 for p in self.players.values() if not p.is_killer)
+                if is_killer and killers >= 1:
+                    send_framed(conn, {'type': 'error', 'msg': 'Убийца уже есть'})
+                    conn.close(); return
+                if not is_killer and survs >= 4:
+                    send_framed(conn, {'type': 'error', 'msg': 'Максимум 4 выживших'})
+                    conn.close(); return
+                if is_killer:
+                    x, y = MAP_W - 200, MAP_H - 200
+                else:
+                    spawns = [(200, 150), (200, 350), (200, 550), (200, 750)]
+                    idx = min(self.spawn_survivor, len(spawns) - 1)
+                    x, y = spawns[idx]; self.spawn_survivor += 1
+                x, y = self.map.nearest_free(x, y, is_killer, PLAYER_SIZE)
+                p = Player(pid, msg['char'], x, y)
+                # Дефолтный предмет (можно изменить в лобби)
+                p.item = CHAR_DEFAULT_ITEM.get(msg['char'], None)
+                self.players[pid] = p
+                self.inputs[pid] = {}
+            conn.settimeout(None)
+            send_framed(conn, {'type': 'joined', 'pid': pid})
+            with self.lock: self.clients[pid] = conn
+            while self.running:
+                try: data = conn.recv(8192)
+                except socket.timeout: continue
+                except Exception: break
+                if not data: break
+                buf += data
+                while True:
+                    msg_bytes, buf = extract_framed(buf)
+                    if msg_bytes is None: break
+                    try: m = pickle.loads(msg_bytes)
+                    except Exception: continue
+                    if m['type'] == 'input':
+                        with self.lock: self.inputs[pid] = m['keys']
+                    elif m['type'] == 'start':
+                        with self.lock:
+                            if not self.started:
+                                self.started = True
+                                self.time_left = GAME_DURATION
+                    elif m['type'] == 'set_item':
+                        with self.lock:
+                            if pid in self.players and not self.started:
+                                ch = m.get('item')
+                                if (ch in ITEMS_LOBBY and
+                                        not self.players[pid].is_killer):
+                                    self.players[pid].item = ch
+        except Exception: pass
+        finally:
+            with self.lock:
+                self.clients.pop(pid, None); self.players.pop(pid, None)
+                self.inputs.pop(pid, None)
+                self.sensors = [s for s in self.sensors if s['owner_pid'] != pid]
+
+    def _tick_loop(self):
+        last = time.time()
+        while self.running:
+            time.sleep(1 / 60)
+            now = time.time(); dt = now - last; last = now
+            with self.lock: self._update(dt)
+            self._broadcast()
+
+    def _spawn_item(self):
+        item_type = random.choice(['adrenaline', 'sensor', 'gas_bomb', 'book'])
+        for _ in range(50):
+            x = random.randint(100, MAP_W - 100)
+            y = random.randint(100, MAP_H - 100)
+            if (not self.map.check_walls(x, y, 30) and
+                not self.map.check_windows(x, y, 30) and
+                not self.map.check_lockers(x, y, 30) and
+                not self.map.check_pipes(x, y, 30) and
+                not any(dist((x, y), (i['x'], i['y'])) < 200
+                        for i in self.map_items)):
+                self.map_items.append({'x': x, 'y': y, 'type': item_type,
+                                       'id': self._next_item_id})
+                self._next_item_id += 1
+                return
+
+    def _pickup_item(self, player, item):
+        # Старый датчик (использованный) → газ 5с
+        if player.item == 'sensor' and player.item_used:
+            for s in list(self.sensors):
+                if s['owner_pid'] == player.pid:
+                    self.gas_clouds.append({
+                        'x': s['x'], 'y': s['y'],
+                        'radius': GAS_RADIUS, 'timer': 300
+                    })
+                    self.sensors.remove(s)
+                    break
+        # Книга: просто заменяется — эффект теряется
+        # Старый неиспользованный предмет: заменяется
+        player.item = item['type']
+        player.item_used = False
+        player.item_cd = 0
+
+    def _update(self, dt):
+        if not self.started or self.game_over: return
+        self.time_left -= dt
+        if self.time_left <= 0:
+            self.game_over = True; self.winner = 'survivors'; return
+
+        # Спавн предметов раз в 30с
+        elapsed = GAME_DURATION - self.time_left
+        if elapsed >= self._next_item_spawn and self._next_item_spawn < GAME_DURATION:
+            self._spawn_item()
+            self._next_item_spawn += ITEM_SPAWN_INTERVAL
+
+        for pid, p in list(self.players.items()):
+            # --- Мёртвый, но дрон активен ---
+            if p.state == DEAD:
+                if p.drone_active:
+                    p.drone_time -= 1
+                    if p.drone_time <= 0:
+                        self.gas_clouds.append({
+                            'x': p.drone_x, 'y': p.drone_y,
+                            'radius': DRONE_GAS_RADIUS,
+                            'timer': DRONE_GAS_DURATION
+                        })
+                        p.drone_active = False
+                continue
+            k = self.inputs.get(pid, {})
+            moving = False
+
+            # --- Дрон: управление ---
+            if p.drone_active:
+                dx = (1 if k.get('right') else 0) - (1 if k.get('left') else 0)
+                dy = (1 if k.get('up') else 0) - (1 if k.get('down') else 0)
+                if p.input_invert > 0:
+                    dx = -dx; dy = -dy
+                if dx or dy:
+                    L = math.hypot(dx, dy); dx /= L; dy /= L
+                    p.drone_x += dx * DRONE_SPEED * dt * 60
+                    p.drone_y += dy * DRONE_SPEED * dt * 60
+                    p.drone_x = max(20, min(MAP_W - 20, p.drone_x))
+                    p.drone_y = max(20, min(MAP_H - 20, p.drone_y))
+                p.drone_time -= 1
+                if p.drone_time <= 0:
+                    self.gas_clouds.append({
+                        'x': p.drone_x, 'y': p.drone_y,
+                        'radius': DRONE_GAS_RADIUS,
+                        'timer': DRONE_GAS_DURATION
+                    })
+                    p.drone_active = False
+            elif p.in_locker is not None:
+                hide_now = k.get('hide', False)
+                if hide_now and not p.was_hide:
+                    lidx = p.in_locker
+                    lcx, lcy = self.map.locker_center(lidx)
+                    nx, ny = self.map.nearest_free(lcx, lcy, p.is_killer, PLAYER_SIZE)
+                    p.x, p.y = nx, ny; p.in_locker = None
+                p.was_hide = hide_now
+            else:
+                dx = (1 if k.get('right') else 0) - (1 if k.get('left') else 0)
+                dy = (1 if k.get('up') else 0) - (1 if k.get('down') else 0)
+                if p.input_invert > 0:
+                    dx = -dx; dy = -dy
+                moving = bool(dx or dy)
+                if moving:
+                    L = math.hypot(dx, dy); dx /= L; dy /= L
+                    sp = p.get_speed() * dt * 60
+                    p.x, p.y = self.map.move(p.x, p.y, dx * sp, dy * sp,
+                                              p.is_killer, PLAYER_SIZE)
+                    if p.is_killer:
+                        in_w = self.map.check_windows(p.x, p.y, PLAYER_SIZE)
+                        if in_w and not p.was_in_window: p.window_slow = 240
+                        p.was_in_window = in_w
+
+                # HIDE / DESTROY
+                if not p.is_killer:
+                    hide_now = k.get('hide', False)
+                    if hide_now and not p.was_hide:
+                        lidx = self.map.find_locker_near(p.x, p.y, 70)
+                        if lidx is not None:
+                            p.in_locker = lidx
+                            p.x, p.y = self.map.locker_center(lidx)
+                    p.was_hide = hide_now
+
+                    destroy_now = k.get('destroy', False)
+                    if destroy_now and not p.was_destroy:
+                        pidx = self.map.find_pipe_near(p.x, p.y, PIPE_DESTROY_RANGE)
+                        if pidx is not None:
+                            pipe = self.map.pipes[pidx]
+                            pcx = pipe[0] + pipe[2] / 2
+                            pcy = pipe[1] + pipe[3] / 2
+                            self.map.pipes[pidx] = (0, 0, 0, 0)
+                            self.gas_clouds.append({
+                                'x': pcx, 'y': pcy,
+                                'radius': PIPE_GAS_RADIUS,
+                                'timer': PIPE_GAS_DURATION
+                            })
+                    p.was_destroy = destroy_now
+
+            # --- Таймеры ---
+            for a in ('speed_boost', 'attack_cd', 'miss_slow', 'stalker_cd',
+                      'window_slow', 'item_cd', 'block_time', 'block_cd',
+                      'block_killer_slow', 'razlom_cd', 'razlom_slow',
+                      'cry_speed_cd', 'cry_screamer_cd', 'input_invert',
+                      'drone_cd'):
+                v = getattr(p, a)
+                if v > 0: setattr(p, a, v - 1)
+            if p.char == JASON and p.invisible > 0:
+                p.invisible -= 1
+
+            # --- Блок Спортсмена ---
+            block_now = k.get('block', False)
+            if (p.char == ATHLETE and block_now and not p.was_block
+                    and p.block_cd <= 0 and p.block_time == 0
+                    and p.state != DEAD and not p.drone_active):
+                p.block_time = BLOCK_DURATION
+                cd = BLOCK_CD
+                if p.has_book(): cd = int(cd * BOOK_CD_MULT)
+                p.block_cd = cd
+            p.was_block = block_now
+
+            # --- Дрон Дронщика ---
+            drone_now = k.get('drone', False)
+            if (p.char == DRONER and drone_now and not p.was_drone
+                    and p.drone_cd <= 0 and not p.drone_active
+                    and p.in_locker is None and p.state != DEAD):
+                p.drone_active = True
+                p.drone_x = p.x; p.drone_y = p.y
+                p.drone_time = DRONE_DURATION
+                cd = DRONE_CD
+                if p.has_book(): cd = int(cd * BOOK_CD_MULT)
+                p.drone_cd = cd
+            p.was_drone = drone_now
+
+            # --- Разлом Джэйсона ---
+            razlom_now = k.get('razlom', False)
+            if (p.char == JASON and razlom_now and not p.was_razlom
+                    and p.razlom_cd <= 0 and p.state != DEAD):
+                body = (p.x - PLAYER_SIZE/2, p.y - PLAYER_SIZE/2,
+                        PLAYER_SIZE, PLAYER_SIZE)
+                destroyed = False
+                for i, w in enumerate(self.map.walls):
+                    if is_zero_rect(w): continue
+                    if is_border_wall(w): continue
+                    if rect_col(body, w):
+                        self.map.walls[i] = (0, 0, 0, 0); destroyed = True; break
+                if not destroyed:
+                    for i, w in enumerate(self.map.windows):
+                        if is_zero_rect(w): continue
+                        if rect_col(body, w):
+                            self.map.windows[i] = (0, 0, 0, 0); destroyed = True; break
+                if destroyed:
+                    p.razlom_slow = RAZLOM_SLOW_DURATION
+                    p.razlom_cd = RAZLOM_CD
+            p.was_razlom = razlom_now
+
+            # --- Ускорение Крика ---
+            cry_speed_now = k.get('cry_speed', False)
+            if (p.char == CRY and cry_speed_now and not p.was_cry_speed
+                    and p.cry_speed_cd <= 0 and p.state != DEAD):
+                p.speed_boost = max(p.speed_boost, CRY_SPEED_DURATION)
+                p.speed_mult = CRY_SPEED_MULT
+                p.cry_speed_cd = CRY_SPEED_CD
+            p.was_cry_speed = cry_speed_now
+
+            # --- Скример Крика ---
+            cry_screamer_now = k.get('cry_screamer', False)
+            if (p.char == CRY and cry_screamer_now and not p.was_cry_screamer
+                    and p.cry_screamer_cd <= 0 and p.state != DEAD):
+                for op, o in self.players.items():
+                    if o.is_killer or o.state == DEAD: continue
+                    d = dist((p.x, p.y), (o.x, o.y))
+                    if d < SCREAMER_RADIUS:
+                        if has_los(self.map, p.x, p.y, o.x, o.y):
+                            o.input_invert = SCREAMER_DURATION
+                p.cry_screamer_cd = SCREAMER_CD
+            p.was_cry_screamer = cry_screamer_now
+
+            # --- Использование предмета ---
+            if (k.get('use_item') and p.item and not p.item_used
+                    and p.item_cd <= 0 and p.state != DEAD
+                    and not p.drone_active and p.item != 'book'):
+                if p.item == 'adrenaline':
+                    p.speed_boost = max(p.speed_boost, 600)
+                    p.speed_mult = 2.0
+                    p.item_used = True; p.item_cd = 30
+                elif p.item == 'gas_bomb':
+                    self.gas_clouds.append({
+                        'x': p.x, 'y': p.y,
+                        'radius': GAS_RADIUS, 'timer': GAS_DURATION
+                    })
+                    p.item_used = True; p.item_cd = 30
+                elif p.item == 'sensor':
+                    self.sensors.append({
+                        'x': p.x, 'y': p.y,
+                        'owner_pid': pid, 'triggered': False
+                    })
+                    p.item_used = True; p.item_cd = 30
+
+            # --- Убийца: атака ---
+            if p.is_killer and k.get('attack') and p.attack_cd <= 0:
+                p.attack_cd = 40
+                p.invisible = 0
+                hit = False; blocked = False
+                # Прямые удары
+                for op, o in self.players.items():
+                    if op == pid or o.is_killer or o.state == DEAD: continue
+                    if o.in_locker is not None: continue
+                    if dist((p.x, p.y), (o.x, o.y)) < 70:
+                        if o.char == ATHLETE and o.block_time > 0:
+                            blocked = True; hit = True; break
+                        if o.state == HEALTHY:
+                            o.state = WOUNDED
+                            if o.char == ROTTEN:
+                                o.speed_boost = max(o.speed_boost, 300)
+                                o.speed_mult = 2.0
+                        elif o.state == WOUNDED:
+                            o.state = DEAD
+                        hit = True
+                # Удар по шкафам
+                if not blocked:
+                    for lidx, locker in enumerate(self.map.lockers):
+                        lcx = locker[0] + locker[2] / 2
+                        lcy = locker[1] + locker[3] / 2
+                        if dist((p.x, p.y), (lcx, lcy)) < 70 + max(locker[2], locker[3]) / 2:
+                            for op, o in self.players.items():
+                                if o.in_locker == lidx and o.state != DEAD:
+                                    if o.char == ATHLETE and o.block_time > 0:
+                                        blocked = True; hit = True; break
+                                    o.in_locker = None
+                                    nx, ny = self.map.nearest_free(lcx, lcy, False, PLAYER_SIZE)
+                                    o.x, o.y = nx, ny
+                                    if o.state == HEALTHY:
+                                        o.state = WOUNDED
+                                        if o.char == ROTTEN:
+                                            o.speed_boost = max(o.speed_boost, 300)
+                                            o.speed_mult = 2.0
+                                    elif o.state == WOUNDED:
+                                        o.state = DEAD
+                                    hit = True
+                            if blocked: break
+                # Удар по предметам на карте (убийца ломает)
+                if not blocked:
+                    for item in list(self.map_items):
+                        if dist((p.x, p.y), (item['x'], item['y'])) < 70:
+                            self.map_items.remove(item)
+                            hit = True
+                if blocked:
+                    p.attack_cd = BLOCK_KILLER_ATTACK_LOCK
+                    p.block_killer_slow = BLOCK_KILLER_SLOW_DURATION
+                if not hit: p.miss_slow = 60
+
+            # --- Сталкер (только Jason) ---
+            if (p.char == JASON and k.get('stalker')
+                    and p.stalker_cd <= 0 and p.state != DEAD):
+                p.invisible = 300; p.stalker_cd = 900
+
+            # --- Медик: лечение ---
+            heal_dur = 300
+            if p.has_book(): heal_dur -= BOOK_HEAL_SAVE
+            if (p.char == MEDIC and p.state != DEAD and k.get('heal')
+                    and not moving and not p.drone_active):
+                if p.heal_time == 0:
+                    for op, o in self.players.items():
+                        if op == pid or o.is_killer: continue
+                        if o.state == WOUNDED and dist((p.x, p.y), (o.x, o.y)) < 90:
+                            p.heal_target = op; p.heal_time = heal_dur
+                            p.heal_start = (p.x, p.y); break
+                else:
+                    if dist((p.x, p.y), p.heal_start) > 4:
+                        p.heal_time = 0; p.heal_target = None
+                    else:
+                        p.heal_time -= 1
+                        if p.heal_time <= 0 and p.heal_target:
+                            t = self.players.get(p.heal_target)
+                            if t and t.state == WOUNDED: t.state = HEALTHY
+                            p.heal_target = None
+            elif p.char == MEDIC and p.heal_time > 0 and not k.get('heal'):
+                p.heal_time = 0; p.heal_target = None
+
+            # --- Гнилой: самохил ---
+            if (p.char == ROTTEN and p.state == WOUNDED and k.get('self_heal')
+                    and not p.drone_active):
+                if p.self_heal_time == 0:
+                    p.self_heal_start = (p.x, p.y)
+                    p.self_heal_time = heal_dur
+                else:
+                    if dist((p.x, p.y), p.self_heal_start) > 4:
+                        p.self_heal_time = 0
+                    else:
+                        p.self_heal_time -= 1
+                        if p.self_heal_time <= 0:
+                            p.state = HEALTHY; p.self_heal_time = 0
+            elif p.char == ROTTEN and p.self_heal_time > 0:
+                p.self_heal_time = 0
+
+        # Газ
+        for gas in list(self.gas_clouds):
+            gas['timer'] -= 1
+            if gas['timer'] <= 0: self.gas_clouds.remove(gas)
+
+        # Датчики
+        for sensor in self.sensors:
+            sensor['triggered'] = False
+            for pid, p in self.players.items():
+                if p.is_killer and p.state != DEAD:
+                    if dist((p.x, p.y), (sensor['x'], sensor['y'])) < SENSOR_RANGE:
+                        sensor['triggered'] = True; break
+
+        # Флаги
+        for pid, p in self.players.items():
+            p.in_gas = False
+            for gas in self.gas_clouds:
+                if dist((p.x, p.y), (gas['x'], gas['y'])) < gas['radius']:
+                    p.in_gas = True; break
+            p.sensor_triggered = False
+            if p.item == 'sensor' and p.item_used:
+                for sensor in self.sensors:
+                    if sensor['owner_pid'] == pid and sensor['triggered']:
+                        p.sensor_triggered = True; break
+
+        # Подбор предметов (авто, 50px)
+        for pid, p in list(self.players.items()):
+            if p.is_killer or p.state == DEAD or p.drone_active: continue
+            for item in list(self.map_items):
+                if dist((p.x, p.y), (item['x'], item['y'])) < 50:
+                    self._pickup_item(p, item)
+                    self.map_items.remove(item)
+                    break
+
+        alive = [p for p in self.players.values()
+                 if not p.is_killer and p.state != DEAD]
+        has_killer = any(p.is_killer for p in self.players.values())
+        if has_killer and not alive:
+            self.game_over = True; self.winner = 'killer'
+
+    def _broadcast(self):
+        with self.lock:
+            data = {
+                'type': 'state',
+                'players': {pid: p.net() for pid, p in self.players.items()},
+                'time_left': self.time_left,
+                'started': self.started,
+                'game_over': self.game_over,
+                'winner': self.winner,
+                'gas_clouds': list(self.gas_clouds),
+                'sensors': list(self.sensors),
+                'map_items': list(self.map_items),
+                'walls': [list(w) for w in self.map.walls
+                          if not is_zero_rect(w)],
+                'windows': [list(w) for w in self.map.windows
+                            if not is_zero_rect(w)],
+                'pipes': [list(p) for p in self.map.pipes
+                          if not is_zero_rect(p)],
+            }
+            n_walls = sum(1 for w in self.map.walls if not is_zero_rect(w))
+            n_windows = sum(1 for w in self.map.windows if not is_zero_rect(w))
+            n_pipes = sum(1 for p in self.map.pipes if not is_zero_rect(p))
+            sig = (self.started, self.game_over, self.winner, len(self.players),
+                   tuple((pid, round(p.x), round(p.y), p.state,
+                          p.in_locker, p.in_gas, p.item_used,
+                          p.block_time > 0, p.drone_active,
+                          round(p.drone_x), round(p.drone_y),
+                          p.invisible > 0)
+                         for pid, p in sorted(self.players.items())),
+                   int(self.time_left), len(self.gas_clouds),
+                   len(self.sensors), len(self.map_items),
+                   n_walls, n_windows, n_pipes)
+            if sig == self._last_sig: return
+            self._last_sig = sig
+        pkt = pickle.dumps(data)
+        framed = struct.pack('!I', len(pkt)) + pkt
+        for pid, c in list(self.clients.items()):
+            try: c.sendall(framed)
+            except Exception: pass
+
+    def stop(self):
+        self.running = False
+        try: self.sock.close()
+        except Exception: pass
+        for pid, c in list(self.clients.items()):
+            try: c.close()
+            except Exception: pass
+        self.clients.clear(); self.players.clear(); self.inputs.clear()
+        self.gas_clouds.clear(); self.sensors.clear(); self.map_items.clear()
+
+# ============ КЛИЕНТ ============
+class GameClient:
+    def __init__(self):
+        self.sock = None; self.pid = None
+        self.players = {}; self.time_left = GAME_DURATION
+        self.started = False; self.game_over = False
+        self.winner = None; self.running = False; self.error = None
+        self.gas_clouds = []; self.sensors = []
+        self.map_items = []
+        self.state_walls = None
+        self.state_windows = None
+        self.state_pipes = None
+
+    def connect(self, host, char):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.settimeout(5)
+        try:
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.sock.connect((host, PORT))
+            send_framed(self.sock, {'type': 'join', 'char': char})
+            buf = b''; deadline = time.time() + 10
+            while time.time() < deadline:
+                try: data = self.sock.recv(4096)
+                except socket.timeout: break
+                if not data: self.error = "Соединение закрыто"; return False
+                buf += data
+                while True:
+                    msg_bytes, buf = extract_framed(buf)
+                    if msg_bytes is None: break
+                    try: m = pickle.loads(msg_bytes)
+                    except Exception: continue
+                    if m.get('type') == 'error':
+                        self.error = m.get('msg', 'Ошибка')
+                        self.sock.close(); self.sock = None; return False
+                    if m.get('type') == 'joined':
+                        self.pid = m['pid']; self.running = True
+                        self.sock.settimeout(None)
+                        threading.Thread(target=self._recv, daemon=True).start()
+                        return True
+            self.error = "Таймаут"; return False
+        except Exception as e:
+            self.error = f"Ошибка: {e}"; return False
+
+    def _recv(self):
+        buf = b''
+        while self.running:
+            try:
+                data = self.sock.recv(32768)
+                if not data: break
+                buf += data
+                while True:
+                    msg_bytes, buf = extract_framed(buf)
+                    if msg_bytes is None: break
+                    try: m = pickle.loads(msg_bytes)
+                    except Exception: continue
+                    if m.get('type') == 'state':
+                        self.players = m['players']
+                        self.time_left = m['time_left']
+                        self.started = m['started']
+                        self.game_over = m['game_over']
+                        self.winner = m['winner']
+                        self.gas_clouds = m.get('gas_clouds', [])
+                        self.sensors = m.get('sensors', [])
+                        self.map_items = m.get('map_items', [])
+                        self.state_walls = m.get('walls', [])
+                        self.state_windows = m.get('windows', [])
+                        self.state_pipes = m.get('pipes', [])
+            except Exception: break
+
+    def send_input(self, keys):
+        try: send_framed(self.sock, {'type': 'input', 'keys': keys})
+        except Exception: pass
+
+    def send_start(self):
+        try: send_framed(self.sock, {'type': 'start'})
+        except Exception: pass
+
+    def send_item(self, item):
+        try: send_framed(self.sock, {'type': 'set_item', 'item': item})
+        except Exception: pass
+
+    def close(self):
+        self.running = False
+        try: self.sock.close()
+        except Exception: pass
+
+# ============ ЭКРАНЫ ============
+class MenuScreen(Screen):
+    def __init__(self, app, **kwargs):
+        super().__init__(**kwargs)
+        self.app = app
+        root = BoxLayout(orientation='vertical', padding=dp(20), spacing=dp(15))
+        root.add_widget(Label(text="", size_hint=(1, 0.15)))
+        root.add_widget(Label(text="KILLER GAME", font_size=dp(46), bold=True,
+                              color=C_RED, size_hint=(1, 0.12)))
+        root.add_widget(Label(text="Выживи 5 минут или убей всех",
+                              font_size=dp(15), color=C_GRAY,
+                              size_hint=(1, 0.07)))
+        root.add_widget(Label(text="", size_hint=(1, 0.05)))
+        b = Button(text="Создать сервер", font_size=dp(20),
+                   size_hint=(0.7, 0.12), pos_hint={'center_x': 0.5})
+        b.bind(on_press=lambda *a: self.app.go_host()); root.add_widget(b)
+        b = Button(text="Подключиться", font_size=dp(20),
+                   size_hint=(0.7, 0.12), pos_hint={'center_x': 0.5})
+        b.bind(on_press=lambda *a: self.app.go_join()); root.add_widget(b)
+        b = Button(text="Выйти", font_size=dp(20),
+                   size_hint=(0.7, 0.12), pos_hint={'center_x': 0.5},
+                   background_color=(0.6, 0.2, 0.2, 1))
+        b.bind(on_press=lambda *a: self.app.stop()); root.add_widget(b)
+        root.add_widget(Label(text="", size_hint=(1, 0.2)))
+        self.add_widget(root)
+
+class CharSelectScreen(Screen):
+    def __init__(self, app, **kwargs):
+        super().__init__(**kwargs)
+        self.app = app
+        root = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(8))
+        root.add_widget(Label(text="Выбор героя", font_size=dp(26), bold=True,
+                              size_hint=(1, 0.1)))
+        scroll = ScrollView(size_hint=(1, 0.8), do_scroll_x=False)
+        inner = BoxLayout(orientation='vertical', size_hint=(1, None),
+                          spacing=dp(8))
+        inner.bind(minimum_height=inner.setter('height'))
+        inner.add_widget(Label(text="ВЫЖИВШИЕ (макс 4)", font_size=dp(15),
+                               color=C_GREEN, size_hint=(1, None),
+                               height=dp(28)))
+        for ch in SURVIVOR_CHARS:
+            inner.add_widget(self._row(ch, "ВЫЖИВШИЙ"))
+        inner.add_widget(Label(text="УБИЙЦЫ (макс 1)", font_size=dp(15),
+                               color=C_RED, size_hint=(1, None),
+                               height=dp(28)))
+        for ch in KILLER_CHARS:
+            inner.add_widget(self._row(ch, "УБИЙЦА"))
+        scroll.add_widget(inner)
+        root.add_widget(scroll)
+        b = Button(text="Назад", font_size=dp(18), size_hint=(0.4, 0.08),
+                   pos_hint={'center_x': 0.5})
+        b.bind(on_press=lambda *a: self.app.go_menu())
+        root.add_widget(b)
+        self.add_widget(root)
+
+    def _row(self, ch, role):
+        col = CHAR_COLORS[ch]
+        btn = Button(
+            text=f"[b]{CHAR_NAMES[ch]}[/b] — {role}\n{CHAR_DESC[ch]}",
+            markup=True, font_size=dp(12), background_normal='',
+            background_color=(col[0] * 0.55, col[1] * 0.55, col[2] * 0.55, 1),
+            color=C_WHITE, size_hint=(1, None), height=dp(90),
+            halign='center', valign='middle')
+        btn.bind(on_press=lambda *a, c=ch: self.app.select_char(c))
+        return btn
+
+class JoinScreen(Screen):
+    def __init__(self, app, **kwargs):
+        super().__init__(**kwargs)
+        self.app = app
+        root = BoxLayout(orientation='vertical', padding=dp(25), spacing=dp(15))
+        root.add_widget(Label(text="", size_hint=(1, 0.15)))
+        root.add_widget(Label(text="IP сервера:", font_size=dp(22),
+                              size_hint=(1, 0.1)))
+        self.ip_input = TextInput(text="127.0.0.1", font_size=dp(24),
+                                  multiline=False, size_hint=(0.8, 0.1),
+                                  pos_hint={'center_x': 0.5})
+        root.add_widget(self.ip_input)
+        b = Button(text="Подключиться", font_size=dp(20),
+                   size_hint=(0.7, 0.12), pos_hint={'center_x': 0.5})
+        b.bind(on_press=self._on_connect); root.add_widget(b)
+        b = Button(text="Назад", font_size=dp(18), size_hint=(0.5, 0.1),
+                   pos_hint={'center_x': 0.5})
+        b.bind(on_press=lambda *a: self.app.go_menu()); root.add_widget(b)
+        root.add_widget(Label(text="", size_hint=(1, 0.2)))
+        self.add_widget(root)
+
+    def _on_connect(self, *args):
+        self.ip_input.focus = False
+        try: Window.release_all_keyboards()
+        except Exception: pass
+        self.app.pending_ip = self.ip_input.text.strip() or "127.0.0.1"
+        self.app.sm.current = 'charselect'
+
+class GameScreen(Screen):
+    def __init__(self, app, client, is_host, game_map, **kwargs):
+        super().__init__(**kwargs)
+        self.app = app; self.client = client
+        self.is_host = is_host; self.game_map = game_map
+        self.move_keys = {}; self.action_keys = {}
+        self.in_game = False
+        self._gameover_shown = False
+        self._last_sent_input = None
+        self.context_btn_key = 'hide'
+        self.container = FloatLayout()
+        self.add_widget(self.container)
+
+        self.lobby_widgets = []
+        title = Label(text="ЛОББИ", font_size=dp(30), bold=True,
+                      size_hint=(1, None), height=dp(60),
+                      pos_hint={'x': 0, 'top': 1})
+        self.container.add_widget(title); self.lobby_widgets.append(title)
+        self.player_list = Label(text="Подключение...", font_size=dp(15),
+                                 size_hint=(1, None), height=dp(260),
+                                 pos_hint={'x': 0, 'top': 0.92})
+        self.container.add_widget(self.player_list)
+        self.lobby_widgets.append(self.player_list)
+        self.start_btn = Button(text="НАЧАТЬ ИГРУ", font_size=dp(20),
+                                size_hint=(0.55, None), height=dp(70),
+                                pos_hint={'x': 0.225, 'y': 0.15})
+        self.start_btn.bind(on_press=lambda *a: self.client.send_start())
+        self.container.add_widget(self.start_btn)
+        self.lobby_widgets.append(self.start_btn)
+        self.status_label = Label(text="", font_size=dp(14), color=C_GRAY,
+                                  size_hint=(1, None), height=dp(30),
+                                  pos_hint={'x': 0, 'y': 0.05})
+        self.container.add_widget(self.status_label)
+        self.lobby_widgets.append(self.status_label)
+
+        self.selected_item = None
+        self.item_buttons = []
+        self.item_label = Label(text="Выберите предмет:", font_size=dp(16),
+                                bold=True, color=C_WHITE,
+                                size_hint=(1, None), height=dp(30),
+                                pos_hint={'x': 0.02, 'top': 0.58})
+        self.container.add_widget(self.item_label)
+        self.lobby_widgets.append(self.item_label)
+        for i, item_key in enumerate(ITEMS_LOBBY):
+            btn = Button(text=ITEMS_LOBBY[item_key], font_size=dp(12),
+                         bold=True, size_hint=(0.24, None), height=dp(70),
+                         pos_hint={'x': 0.02 + i * 0.25, 'top': 0.55},
+                         background_normal='',
+                         background_color=ITEM_COLORS[item_key])
+            btn.bind(on_press=lambda *a, it=item_key: self.select_item(it))
+            self.container.add_widget(btn)
+            self.lobby_widgets.append(btn)
+            self.item_buttons.append(btn)
+
+        self.item_btn = None; self.block_btn = None
+        self.context_btn = None; self.drone_btn = None
+        self.razlom_btn = None
+        self.cry_speed_btn = None; self.cry_screamer_btn = None
+        self.game_widget = None
+        self.action_buttons = []
+        self._tick_event = None
+        self.nav_label = None
+
+    def select_item(self, item):
+        if self.client.started: return
+        self.selected_item = item
+        self.client.send_item(item)
+
+    def on_enter(self):
+        if not self._tick_event:
+            self._tick_event = Clock.schedule_interval(self.update, 1 / 60)
+
+    def on_leave(self):
+        if self._tick_event:
+            Clock.unschedule(self._tick_event); self._tick_event = None
+
+    def update(self, dt):
+        if not self.in_game and self.client.started:
+            self._switch_to_game()
+        if self.in_game:
+            me = self.client.players.get(self.client.pid)
+            if me and me.get('item_used'):
+                self.action_keys.pop('use_item', None)
+            combined = dict(self.move_keys)
+            combined.update(self.action_keys)
+            if combined != self._last_sent_input:
+                self.client.send_input(combined)
+                self._last_sent_input = combined
+            # Кнопка предмета
+            if self.item_btn is not None and me:
+                if me.get('item_used') or me.get('item') == 'book':
+                    self.item_btn.disabled = True
+                    self.item_btn.background_color = (0.3, 0.3, 0.3, 1)
+                elif me.get('item') == 'sensor' and me.get('sensor_triggered'):
+                    self.item_btn.background_color = (1.0, 0.1, 0.1, 1)
+                else:
+                    self.item_btn.background_color = ITEM_COLORS.get(
+                        me.get('item'), (0.5, 0.5, 0.5, 1))
+            # Кнопка блока
+            if self.block_btn is not None and me:
+                if me.get('blocking'):
+                    self.block_btn.background_color = (0.5, 1.0, 1.0, 1)
+                elif me.get('block_ready'):
+                    self.block_btn.background_color = C_CYAN
+                else:
+                    self.block_btn.background_color = (0.3, 0.3, 0.3, 1)
+            # Кнопка дрона
+            if self.drone_btn is not None and me:
+                if me.get('drone_active'):
+                    self.drone_btn.background_color = (0.4, 0.9, 0.4, 1)
+                elif me.get('drone_ready'):
+                    self.drone_btn.background_color = (0.7, 0.7, 0.3, 1)
+                else:
+                    self.drone_btn.background_color = (0.3, 0.3, 0.3, 1)
+            # Кнопка разлома
+            if self.razlom_btn is not None and me:
+                if me.get('razlom_ready'):
+                    self.razlom_btn.background_color = C_RED
+                else:
+                    self.razlom_btn.background_color = (0.3, 0.3, 0.3, 1)
+            # Кнопки Крика
+            if self.cry_speed_btn is not None and me:
+                if me.get('cry_speed_ready'):
+                    self.cry_speed_btn.background_color = C_ORANGE
+                else:
+                    self.cry_speed_btn.background_color = (0.3, 0.3, 0.3, 1)
+            if self.cry_screamer_btn is not None and me:
+                if me.get('cry_screamer_ready'):
+                    self.cry_screamer_btn.background_color = (0.5, 0.1, 0.4, 1)
+                else:
+                    self.cry_screamer_btn.background_color = (0.3, 0.3, 0.3, 1)
+            # Контекстная кнопка
+            if self.context_btn is not None and me:
+                self._update_context_button(me)
+            if self.game_widget:
+                self.game_widget.redraw()
+            if self.client.game_over:
+                self._show_gameover()
+        else:
+            self._update_lobby()
+
+    def _update_context_button(self, me):
+        px, py = me['x'], me['y']
+        # В шкафу → выйти
+        if me.get('in_locker'):
+            self.context_btn.text = "ВЫЙТИ"
+            self.context_btn_key = 'hide'
+            self.context_btn.background_color = C_GRAY
+            return
+        # Рядом шкаф?
+        near_locker = False
+        for l in self.game_map.lockers:
+            cx = l[0] + l[2] / 2; cy = l[1] + l[3] / 2
+            if math.hypot(px - cx, py - cy) < 70:
+                near_locker = True; break
+        if near_locker:
+            self.context_btn.text = "СПРЯТ"
+            self.context_btn_key = 'hide'
+            self.context_btn.background_color = C_GRAY
+            return
+        # Рядом труба?
+        pipes = self.client.state_pipes
+        if pipes is None:
+            pipes = self.game_map.pipes
+        near_pipe = False
+        for p in pipes:
+            if is_zero_rect(p): continue
+            if point_to_rect_dist(px, py, p) < 90:
+                near_pipe = True; break
+        if near_pipe:
+            self.context_btn.text = "РАЗРУШИТЬ"
+            self.context_btn_key = 'destroy'
+            self.context_btn.background_color = C_ORANGE
+            return
+        self.context_btn.text = "СПРЯТ"
+        self.context_btn_key = 'hide'
+        self.context_btn.background_color = C_GRAY
+
+    def _context_pressed(self, *args):
+        self.action_keys[self.context_btn_key] = True
+
+    def _context_released(self, *args):
+        self.action_keys.pop(self.context_btn_key, None)
+
+    def _update_lobby(self):
+        lines = []
+        for pid, p in self.client.players.items():
+            role = "УБИЙЦА" if p['is_killer'] else "Выживший"
+            marker = " ← ВЫ" if pid == self.client.pid else ""
+            lines.append(f"{CHAR_NAMES[p['char']]} [{role}]{marker}")
+        self.player_list.text = "\n".join(lines) if lines else "Подключение..."
+        self.start_btn.opacity = 1 if self.is_host else 0
+        self.start_btn.disabled = not self.is_host
+        if self.is_host:
+            ip = get_local_ip()
+            self.status_label.text = (
+                f"Ваш IP: {ip}  |  Игроков: {len(self.client.players)}/5")
+        else:
+            self.status_label.text = "Ждём хоста..."
+        me = self.client.players.get(self.client.pid)
+        if me is None or me['is_killer']:
+            self.item_label.opacity = 0
+            for b in self.item_buttons: b.opacity = 0; b.disabled = True
+        else:
+            if self.selected_item is None and me.get('item'):
+                self.selected_item = me['item']
+            self.item_label.opacity = 1
+            for item_key, b in zip(ITEMS_LOBBY.keys(), self.item_buttons):
+                b.opacity = 1; b.disabled = False
+                if self.selected_item == item_key:
+                    b.background_color = ITEM_COLORS[item_key]
+                else:
+                    c = ITEM_COLORS[item_key]
+                    b.background_color = (c[0] * 0.4, c[1] * 0.4,
+                                          c[2] * 0.4, 1)
+
+    def _switch_to_game(self):
+        self.in_game = True
+        for w in self.lobby_widgets:
+            self.container.remove_widget(w)
+        self.lobby_widgets = []
+        self.game_widget = GameWidget(self.client, self.game_map, self,
+                                       size_hint=(1, 1),
+                                       pos_hint={'x': 0, 'y': 0})
+        self.container.add_widget(self.game_widget)
+        self.timer_label = Label(text="5:00", font_size=dp(26), bold=True,
+                                 size_hint=(0.3, None), height=dp(40),
+                                 pos_hint={'center_x': 0.5, 'top': 0.98})
+        self.container.add_widget(self.timer_label)
+        self.state_label = Label(text="", font_size=dp(16), bold=True,
+                                 size_hint=(0.4, None), height=dp(30),
+                                 pos_hint={'x': 0.02, 'top': 0.98})
+        self.container.add_widget(self.state_label)
+        self.char_label = Label(text="", font_size=dp(13), color=C_WHITE,
+                                size_hint=(0.4, None), height=dp(25),
+                                pos_hint={'x': 0.02, 'top': 0.92})
+        self.container.add_widget(self.char_label)
+        self.invert_label = Label(text="", font_size=dp(16), bold=True,
+                                  color=C_RED, size_hint=(0.6, None),
+                                  height=dp(30),
+                                  pos_hint={'center_x': 0.5, 'top': 0.08})
+        self.container.add_widget(self.invert_label)
+
+        me = self.client.players.get(self.client.pid)
+        if me:
+            self.char_label.text = f"Герой: {CHAR_NAMES[me['char']]}"
+            ch = me['char']
+            if ch == JASON:
+                self._make_btn("УДАР", 0.10, 'attack', C_RED)
+                self._make_btn("СТАЛК", 0.32, 'stalker', (0.4, 0.1, 0.4, 1))
+                self._make_btn("РАЗЛОМ", 0.54, 'razlom', C_RED)
+                self.razlom_btn = self.action_buttons[-1]
+            elif ch == CRY:
+                self._make_btn("УДАР", 0.10, 'attack', C_RED)
+                self._make_btn("УСКОР", 0.32, 'cry_speed', C_ORANGE)
+                self.cry_speed_btn = self.action_buttons[-1]
+                self._make_btn("СКРИМ", 0.54, 'cry_screamer', (0.5, 0.1, 0.4, 1))
+                self.cry_screamer_btn = self.action_buttons[-1]
+            elif ch == MEDIC:
+                self._make_btn("ЛЕЧИТЬ", 0.10, 'heal', C_GREEN)
+                self._make_context_btn(0.32)
+                self.nav_label = Label(text="Навигатор: ...",
+                                       font_size=dp(12), color=C_CYAN,
+                                       size_hint=(0.5, None), height=dp(22),
+                                       pos_hint={'x': 0.02, 'top': 0.86})
+                self.container.add_widget(self.nav_label)
+                self._setup_item_btn(me, 0.54)
+            elif ch == ROTTEN:
+                self._make_btn("САМОХИЛ", 0.10, 'self_heal', C_GREEN)
+                self._make_context_btn(0.32)
+                self._setup_item_btn(me, 0.54)
+            elif ch == ATHLETE:
+                self._make_btn("БЛОК", 0.10, 'block', C_CYAN)
+                self.block_btn = self.action_buttons[-1]
+                self._make_context_btn(0.32)
+                self._setup_item_btn(me, 0.54)
+            elif ch == DRONER:
+                self._make_btn("ДРОН", 0.10, 'drone', (0.7, 0.7, 0.3, 1))
+                self.drone_btn = self.action_buttons[-1]
+                self._make_context_btn(0.32)
+                self._setup_item_btn(me, 0.54)
+
+    def _setup_item_btn(self, me, y):
+        if me.get('item') and me['item'] != 'book':
+            self._make_btn(ITEMS_HUD[me['item']], y, 'use_item',
+                           ITEM_COLORS[me['item']])
+            self.item_btn = self.action_buttons[-1]
+
+    def _make_context_btn(self, y):
+        btn = Button(text="СПРЯТ", font_size=dp(13), bold=True,
+                     size_hint=(None, None), size=(dp(85), dp(85)),
+                     pos_hint={'right': 0.98, 'y': y},
+                     background_normal='', background_color=C_GRAY)
+        btn.bind(on_press=self._context_pressed)
+        btn.bind(on_release=self._context_released)
+        self.container.add_widget(btn)
+        self.action_buttons.append(btn)
+        self.context_btn = btn
+
+    def _make_btn(self, text, y, key, color):
+        btn = Button(text=text, font_size=dp(13), bold=True,
+                     size_hint=(None, None), size=(dp(85), dp(85)),
+                     pos_hint={'right': 0.98, 'y': y},
+                     background_normal='', background_color=color)
+        btn.bind(on_press=lambda *a, k=key: self.action_keys.update({k: True}))
+        btn.bind(on_release=lambda *a, k=key: self.action_keys.pop(k, None))
+        self.container.add_widget(btn)
+        self.action_buttons.append(btn)
+        return btn
+
+    def _show_gameover(self):
+        if self._gameover_shown: return
+        self._gameover_shown = True
+        overlay = FloatLayout()
+        bg = Button(background_color=(0, 0, 0, 0.75), disabled=True,
+                    size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        overlay.add_widget(bg)
+        if self.client.winner == 'survivors':
+            msg, col = "ВЫЖИВШИЕ ПОБЕДИЛИ!", C_GREEN
+        elif self.client.winner == 'killer':
+            msg, col = "УБИЙЦА ПОБЕДИЛ!", C_RED
+        else:
+            msg, col = "ИГРА ОКОНЧЕНА", C_WHITE
+        lbl = Label(text=msg, font_size=dp(32), bold=True, color=col,
+                    size_hint=(1, None), height=dp(60),
+                    pos_hint={'center_x': 0.5, 'center_y': 0.55})
+        overlay.add_widget(lbl)
+        btn = Button(text="В МЕНЮ", font_size=dp(20),
+                     size_hint=(0.4, None), height=dp(60),
+                     pos_hint={'center_x': 0.5, 'center_y': 0.35})
+        btn.bind(on_press=lambda *a: self.app.return_to_menu())
+        overlay.add_widget(btn)
+        self.container.add_widget(overlay)
+
+# ============ ВИДЖЕТ ОТРИСОВКИ ============
+class GameWidget(Widget):
+    def __init__(self, client, game_map, screen, **kwargs):
+        super().__init__(**kwargs)
+        self.client = client
+        self.game_map = game_map
+        self.screen = screen
+        self.joystick_active = False
+        self.joystick_center = None
+        self.joystick_current = None
+
+    def on_touch_down(self, touch):
+        if touch.x < self.width * 0.55 and touch.y < self.height * 0.65:
+            self.joystick_active = True
+            self.joystick_center = (touch.x, touch.y)
+            self.joystick_current = (touch.x, touch.y)
+            touch.grab(self); return True
+        return super().on_touch_down(touch)
+
+    def on_touch_move(self, touch):
+        if touch.grab_current is self and self.joystick_active:
+            self.joystick_current = (touch.x, touch.y)
+            dx = touch.x - self.joystick_center[0]
+            dy = touch.y - self.joystick_center[1]
+            th = dp(18)
+            self.screen.move_keys = {}
+            if dx > th: self.screen.move_keys['right'] = True
+            if dx < -th: self.screen.move_keys['left'] = True
+            if dy > th: self.screen.move_keys['up'] = True
+            if dy < -th: self.screen.move_keys['down'] = True
+            return True
+        return super().on_touch_move(touch)
+
+    def on_touch_up(self, touch):
+        if touch.grab_current is self:
+            touch.ungrab(self)
+            self.joystick_active = False
+            self.joystick_center = None; self.joystick_current = None
+            self.screen.move_keys = {}
+            return True
+        return super().on_touch_up(touch)
+
+    def redraw(self, *args):
+        self.canvas.clear()
+        me = self.client.players.get(self.client.pid)
+        if not me:
+            with self.canvas:
+                Color(*C_DARK); Rectangle(pos=self.pos, size=self.size)
+            return
+
+        zoom = max(1.0, self.width / 620.0)
+        cam_p = me
+        if me['state'] == DEAD:
+            targets = [p for p in self.client.players.values()
+                       if not p['is_killer'] and p['state'] != DEAD]
+            if targets: cam_p = targets[0]
+        if me.get('drone_active'):
+            cam_p = {'x': me.get('drone_x', me['x']),
+                     'y': me.get('drone_y', me['y'])}
+
+        view_w = self.width / zoom; view_h = self.height / zoom
+        cam_x = max(0, min(MAP_W - view_w, cam_p['x'] - view_w / 2))
+        cam_y = max(0, min(MAP_H - view_h, cam_p['y'] - view_h / 2))
+
+        def w2s(wx, wy):
+            return ((wx - cam_x) * zoom, (wy - cam_y) * zoom)
+
+        walls = (self.client.state_walls
+                 if self.client.state_walls is not None
+                 else self.game_map.walls)
+        windows = (self.client.state_windows
+                   if self.client.state_windows is not None
+                   else self.game_map.windows)
+        pipes = (self.client.state_pipes
+                 if self.client.state_pipes is not None
+                 else self.game_map.pipes)
+
+        with self.canvas:
+            Color(*C_DGREEN); Rectangle(pos=self.pos, size=self.size)
+            # Деревья
+            for tx, ty, tr in self.game_map.trees:
+                sx, sy = w2s(tx, ty); r = tr * zoom
+                if -r < sx < self.width + r and -r < sy < self.height + r:
+                    if has_sprite('tree'):
+                        Color(1, 1, 1, 1)
+                        Rectangle(source=SPRITES['tree'],
+                                  pos=(sx - r, sy - r), size=(r * 2, r * 2))
+                    else:
+                        Color(0.22, 0.55, 0.22)
+                        Ellipse(pos=(sx - r, sy - r), size=(r * 2, r * 2))
+                        Color(0.08, 0.27, 0.08)
+                        Line(circle=(sx, sy, r), width=2)
+            # Окна
+            for w in windows:
+                if is_zero_rect(w): continue
+                sx, sy = w2s(w[0], w[1]); sw, sh = w[2] * zoom, w[3] * zoom
+                if sx < self.width and sy < self.height and sx + sw > 0 and sy + sh > 0:
+                    if has_sprite('window'):
+                        Color(1, 1, 1, 1)
+                        Rectangle(source=SPRITES['window'],
+                                  pos=(sx, sy), size=(sw, sh))
+                    else:
+                        Color(*C_CYAN); Rectangle(pos=(sx, sy), size=(sw, sh))
+                        Color(*C_WHITE)
+                        Line(rectangle=(sx, sy, sw, sh), width=2)
+            # Шкафы
+            for l in self.game_map.lockers:
+                sx, sy = w2s(l[0], l[1]); sw, sh = l[2] * zoom, l[3] * zoom
+                if sx < self.width and sy < self.height and sx + sw > 0 and sy + sh > 0:
+                    if has_sprite('locker'):
+                        Color(1, 1, 1, 1)
+                        Rectangle(source=SPRITES['locker'],
+                                  pos=(sx, sy), size=(sw, sh))
+                    else:
+                        Color(*C_LOCKER); Rectangle(pos=(sx, sy), size=(sw, sh))
+                        Color(*C_LOCKER_EDGE)
+                        Line(rectangle=(sx, sy, sw, sh), width=2)
+                        Color(0.9, 0.85, 0.4)
+                        Line(circle=(sx + sw * 0.75, sy + sh * 0.5,
+                                     sw * 0.1), width=2)
+            # Трубы
+            for p in pipes:
+                if is_zero_rect(p): continue
+                sx, sy = w2s(p[0], p[1]); sw, sh = p[2] * zoom, p[3] * zoom
+                if sx < self.width and sy < self.height and sx + sw > 0 and sy + sh > 0:
+                    Color(*C_PIPE); Rectangle(pos=(sx, sy), size=(sw, sh))
+                    Color(*C_PIPE_EDGE)
+                    Line(rectangle=(sx, sy, sw, sh), width=2)
+                    Color(0.4, 0.4, 0.45)
+                    step = max(40, int(sw / 10))
+                    for k in range(0, int(sw), step):
+                        Ellipse(pos=(sx + k, sy + sh / 2 - 3), size=(6, 6))
+            # Стены
+            for w in walls:
+                if is_zero_rect(w): continue
+                sx, sy = w2s(w[0], w[1]); sw, sh = w[2] * zoom, w[3] * zoom
+                if sx < self.width and sy < self.height and sx + sw > 0 and sy + sh > 0:
+                    if has_sprite('wall'):
+                        Color(1, 1, 1, 1)
+                        Rectangle(source=SPRITES['wall'],
+                                  pos=(sx, sy), size=(sw, sh))
+                    else:
+                        Color(*C_BROWN); Rectangle(pos=(sx, sy), size=(sw, sh))
+                        Color(*C_LBROWN)
+                        Line(rectangle=(sx, sy, sw, sh), width=2)
+            # Предметы на карте
+            for item in self.client.map_items:
+                sx, sy = w2s(item['x'], item['y'])
+                if -30 < sx < self.width + 30 and -30 < sy < self.height + 30:
+                    size_px = 18 * zoom
+                    col = ITEM_MAP_COLORS.get(item['type'], (1, 1, 1, 1))
+                    Color(col[0], col[1], col[2], 0.95)
+                    Ellipse(pos=(sx - size_px / 2, sy - size_px / 2),
+                            size=(size_px, size_px))
+                    Color(1, 1, 1, 1)
+                    Line(circle=(sx, sy, size_px / 2), width=2)
+            # Датчики
+            for sensor in self.client.sensors:
+                sx, sy = w2s(sensor['x'], sensor['y'])
+                if -25 < sx < self.width + 25 and -25 < sy < self.height + 25:
+                    size_px = 16 * zoom
+                    if sensor['triggered']:
+                        Color(1, 0.1, 0.1, 0.95)
+                    else:
+                        Color(0.9, 0.7, 0.2, 0.9)
+                    Ellipse(pos=(sx - size_px / 2, sy - size_px / 2),
+                            size=(size_px, size_px))
+                    Color(1, 1, 1, 0.9)
+                    Line(circle=(sx, sy, size_px / 2), width=2)
+            # Газ
+            for gas in self.client.gas_clouds:
+                sx, sy = w2s(gas['x'], gas['y'])
+                r = gas['radius'] * zoom
+                if -r < sx < self.width + r and -r < sy < self.height + r:
+                    ratio = min(1.0, gas['timer'] / 60.0)
+                    Color(0.4, 0.9, 0.4, 0.35 * ratio)
+                    Ellipse(pos=(sx - r, sy - r), size=(r * 2, r * 2))
+                    Color(0.2, 0.6, 0.2, 0.85 * ratio)
+                    Line(circle=(sx, sy, r), width=3)
+            # Игроки
+            for pid, p in self.client.players.items():
+                if p['state'] == DEAD: continue
+                if p.get('in_locker') and pid != self.client.pid: continue
+                if p['is_killer'] and p['invisible'] and pid != self.client.pid: continue
+                if p.get('in_gas') and pid != self.client.pid: continue
+                sx, sy = w2s(p['x'], p['y'])
+                size_px = PLAYER_SIZE * zoom
+                if sx + size_px < 0 or sx - size_px > self.width: continue
+                if sy + size_px < 0 or sy - size_px > self.height: continue
+                alpha = 1.0
+                if pid == self.client.pid and me['is_killer'] and me['invisible']:
+                    alpha = 0.3
+                if pid == self.client.pid and me.get('in_locker'): alpha = 0.5
+                if pid == self.client.pid and me.get('in_gas'): alpha = 0.6
+                char_key = p['char']
+                if has_sprite(char_key):
+                    Color(1, 1, 1, alpha)
+                    Rectangle(source=SPRITES[char_key],
+                              pos=(sx - size_px / 2, sy - size_px / 2),
+                              size=(size_px, size_px))
+                else:
+                    col = CHAR_COLORS[char_key]
+                    if p['state'] == WOUNDED:
+                        col = (min(1, col[0] + 0.3), col[1] * 0.5, col[2] * 0.5)
+                    Color(col[0], col[1], col[2], alpha)
+                    Ellipse(pos=(sx - size_px / 2, sy - size_px / 2),
+                            size=(size_px, size_px))
+                    Color(1, 1, 1, alpha)
+                    Line(circle=(sx, sy, size_px / 2), width=2)
+                if p['state'] == WOUNDED and has_sprite(char_key):
+                    Color(1, 0.15, 0.15, 0.45 * alpha)
+                    Ellipse(pos=(sx - size_px / 2, sy - size_px / 2),
+                            size=(size_px, size_px))
+                if p.get('healing'):
+                    Color(*C_YELLOW)
+                    Line(circle=(sx, sy, size_px / 2 + 8), width=3)
+                if p.get('self_healing'):
+                    Color(*C_GREEN)
+                    Line(circle=(sx, sy, size_px / 2 + 8), width=3)
+                if p.get('blocking'):
+                    Color(0.5, 1.0, 1.0, 0.95)
+                    Line(circle=(sx, sy, size_px / 2 + 10), width=5)
+            # Дроны
+            for pid, p in self.client.players.items():
+                if not p.get('drone_active'): continue
+                sx, sy = w2s(p.get('drone_x', 0), p.get('drone_y', 0))
+                size_px = 16 * zoom
+                Color(0.5, 0.9, 0.9, 0.95)
+                Ellipse(pos=(sx - size_px / 2, sy - size_px / 2),
+                        size=(size_px, size_px))
+                Color(1, 1, 1, 1)
+                Line(circle=(sx, sy, size_px / 2), width=2)
+                Color(0.5, 0.9, 0.9, 0.4)
+                Line(circle=(sx, sy, size_px * 2), width=1)
+            # Джойстик
+            if self.joystick_active and self.joystick_center:
+                cx, cy = self.joystick_center
+                Color(1, 1, 1, 0.25)
+                Line(circle=(cx, cy, dp(60)), width=2)
+                if self.joystick_current:
+                    jx, jy = self.joystick_current
+                    dx, dy = jx - cx, jy - cy
+                    d = math.hypot(dx, dy); md = dp(60)
+                    if d > md: dx, dy = dx * md / d, dy * md / d
+                    Color(1, 1, 1, 0.55)
+                    Ellipse(pos=(cx + dx - dp(22), cy + dy - dp(22)),
+                            size=(dp(44), dp(44)))
+
+        if hasattr(self.screen, 'timer_label'):
+            t = int(max(0, self.client.time_left))
+            m, s = divmod(t, 60)
+            self.screen.timer_label.text = f"{m:02d}:{s:02d}"
+            st = me['state']
+            self.screen.state_label.text = {
+                'healthy': 'ЗДОРОВ', 'wounded': 'РАНЕН', 'dead': 'МЁРТВ'
+            }.get(st, '')
+            self.screen.state_label.color = {
+                'healthy': C_GREEN, 'wounded': C_ORANGE, 'dead': C_GRAY
+            }.get(st, C_WHITE)
+            if me.get('inverted'):
+                self.screen.invert_label.text = "⚠ УПРАВЛЕНИЕ ИНВЕРТИРОВАНО ⚠"
+            else:
+                self.screen.invert_label.text = ""
+
+        if (self.screen.nav_label is not None
+                and me['char'] == MEDIC and me['state'] != DEAD):
+            wounded = [(p, dist((me['x'], me['y']), (p['x'], p['y'])))
+                       for pid, p in self.client.players.items()
+                       if pid != self.client.pid and not p['is_killer']
+                       and p['state'] == WOUNDED]
+            if wounded:
+                target, d = min(wounded, key=lambda x: x[1])
+                dx = target['x'] - me['x']; dy = target['y'] - me['y']
+                if abs(dx) < 20: arrow = "↑" if dy > 0 else "↓"
+                elif abs(dy) < 20: arrow = "→" if dx > 0 else "←"
+                else:
+                    if dx > 0 and dy > 0: arrow = "↗"
+                    elif dx > 0 and dy < 0: arrow = "↘"
+                    elif dx < 0 and dy > 0: arrow = "↖"
+                    else: arrow = "↙"
+                self.screen.nav_label.text = f"Навигатор: {arrow} {int(d)}px"
+            else:
+                self.screen.nav_label.text = "Навигатор: раненых нет"
+
+# ============ APP ============
+class KillerApp(App):
+    def build(self):
+        Window.bind(on_keyboard=self._on_key)
+        self.server = None; self.client = None
+        self.is_host = False
+        self.pending_action = None
+        self.pending_ip = "127.0.0.1"
+        self._connecting = False
+        self._conn_popup = None
+        self.sm = ScreenManager()
+        self.sm.add_widget(MenuScreen(self, name='menu'))
+        self.sm.add_widget(CharSelectScreen(self, name='charselect'))
+        self.sm.add_widget(JoinScreen(self, name='join'))
+        return self.sm
+
+    def _on_key(self, window, key, *args):
+        if key == 27:
+            if self.sm.current == 'menu': return False
+            self.go_menu(); return True
+        return False
+
+    def _dismiss_keyboard(self):
+        try: Window.release_all_keyboards()
+        except Exception: pass
+
+    def _show_error(self, msg):
+        content = BoxLayout(orientation='vertical', spacing=dp(10),
+                            padding=dp(10))
+        content.add_widget(Label(text=msg, font_size=dp(15)))
+        btn = Button(text='OK', size_hint=(0.5, 0.4),
+                     pos_hint={'center_x': 0.5}, font_size=dp(18))
+        content.add_widget(btn)
+        popup = Popup(title='Ошибка', content=content,
+                      size_hint=(0.8, 0.4), auto_dismiss=False)
+        btn.bind(on_press=popup.dismiss)
+        popup.open()
+
+    def _show_connecting(self, text):
+        if self._conn_popup:
+            try: self._conn_popup.dismiss()
+            except Exception: pass
+        content = BoxLayout(orientation='vertical', spacing=dp(10),
+                            padding=dp(10))
+        content.add_widget(Label(text=text, font_size=dp(16)))
+        self._conn_popup = Popup(title='Подключение', content=content,
+                                 size_hint=(0.8, 0.3), auto_dismiss=False)
+        self._conn_popup.open()
+
+    def _hide_connecting(self):
+        if self._conn_popup:
+            try: self._conn_popup.dismiss()
+            except Exception: pass
+            self._conn_popup = None
+
+    def go_menu(self):
+        self.cleanup()
+        self.pending_action = None
+        self._connecting = False
+        self.sm.current = 'menu'
+
+    def go_host(self):
+        self._dismiss_keyboard()
+        self.pending_action = 'host'
+        self.sm.current = 'charselect'
+
+    def go_join(self):
+        self._dismiss_keyboard()
+        self.pending_action = 'join'
+        self.sm.current = 'join'
+
+    def select_char(self, char):
+        self._dismiss_keyboard()
+        if self._connecting: return
+        if self.pending_action == 'host': self._start_host(char)
+        else: self._start_join(self.pending_ip, char)
+
+    def _start_host(self, char):
+        self._connecting = True
+        self._show_connecting('Запуск сервера...')
+        if self.server:
+            try: self.server.stop()
+            except Exception: pass
+            self.server = None
+        server = None; last_err = None
+        for _ in range(5):
+            try: server = GameServer(PORT); break
+            except OSError as e: last_err = e; time.sleep(0.25)
+        if server is None:
+            self._hide_connecting(); self._connecting = False
+            self.sm.current = 'menu'
+            self._show_error(f"Не удалось занять порт {PORT}:\n{last_err}")
+            return
+        self.server = server
+        self.server.start()
+        def worker():
+            c = GameClient()
+            ok = c.connect('127.0.0.1', char)
+            Clock.schedule_once(
+                lambda dt: self._finish_connect(c, ok, char, True), 0)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _start_join(self, ip, char):
+        self._connecting = True
+        self._show_connecting(f'Подключение к {ip}...')
+        def worker():
+            c = GameClient()
+            ok = c.connect(ip, char)
+            Clock.schedule_once(
+                lambda dt: self._finish_connect(c, ok, char, False), 0)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_connect(self, client, ok, char, is_host):
+        self._hide_connecting()
+        self._connecting = False
+        if not ok or client.pid is None:
+            err = client.error or "Ошибка"
+            try: client.close()
+            except Exception: pass
+            if self.server:
+                try: self.server.stop()
+                except Exception: pass
+                self.server = None
+            self.client = None
+            self.sm.current = 'menu'
+            self._show_error(err); return
+        self.client = client; self.is_host = is_host
+        try:
+            game_map = GameMap()
+            for s in list(self.sm.screens):
+                if s.name == 'game': self.sm.remove_widget(s)
+            gs = GameScreen(self, self.client, is_host, game_map, name='game')
+            self.sm.add_widget(gs)
+            self.sm.current = 'game'
+        except Exception as e:
+            import traceback; traceback.print_exc()
+            try: client.close()
+            except Exception: pass
+            if self.server:
+                try: self.server.stop()
+                except Exception: pass
+                self.server = None
+            self.client = None
+            self.sm.current = 'menu'
+            self._show_error(f"Ошибка: {e}")
+
+    def return_to_menu(self):
+        self.cleanup()
+        self.pending_action = None
+        self._connecting = False
+        self.sm.current = 'menu'
+
+    def cleanup(self):
+        if self.client:
+            try: self.client.close()
+            except Exception: pass
+            self.client = None
+        if self.server:
+            try: self.server.stop()
+            except Exception: pass
+            self.server = None
+
+    def on_stop(self):
+        self.cleanup()
+
+if __name__ == '__main__':
+    KillerApp().run()
