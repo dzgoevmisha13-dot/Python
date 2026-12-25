@@ -32,7 +32,8 @@ def extract_framed(buf):
 MAP_W, MAP_H = 2400, 1800
 PLAYER_SIZE = 40
 SURV_SPEED = 3.0
-KILLER_SPEED = 3.4
+KILLER_SPEED = 6.0           # ×2 от выжившего
+WINDOW_SLOW_SPEED = 2.8      # чуть меньше скорости выжившего (3.0)
 WOUNDED_SPEED = 2.2
 GAME_DURATION = 300.0
 PORT = 5555
@@ -49,7 +50,7 @@ CHAR_DESC = {
     ROTTEN: "При уроне — ускорение ×2 на 5с. Видит убийцу 3с в начале",
     ATHLETE: "Прыжок через окно → +25% скорости на 1с",
     MEDIC: "Лечит раненого рядом 5 секунд, себя не может",
-    JASON: "Удар ранит, промах −20% скорости. Сталкер: невидим 5с + видит всех",
+    JASON: "Скорость ×2. Удар ранит, промах −20%. Сталкер: невидим 5с. Окно замедляет на 4с",
 }
 HEALTHY, WOUNDED, DEAD = "healthy", "wounded", "dead"
 
@@ -120,7 +121,7 @@ class GameMap:
 
     def can_move(self, x, y, is_killer, sz):
         if self.check_walls(x, y, sz): return False
-        if is_killer and self.check_windows(x, y, sz): return False
+        # окна больше не блокируют убийцу — он "проламывает" стекло (медленно)
         if x < sz / 2 or x > MAP_W - sz / 2 or y < sz / 2 or y > MAP_H - sz / 2: return False
         return True
 
@@ -153,6 +154,7 @@ class Player:
         self.speed_boost = 0; self.speed_mult = 1.0
         self.invisible = 0; self.killer_hint = 0
         self.attack_cd = 0; self.miss_slow = 0; self.stalker_cd = 0
+        self.window_slow = 0                    # 4с после прохода через окно
         self.heal_time = 0; self.heal_target = None; self.heal_start = (0, 0)
         self.was_in_window = False
 
@@ -160,6 +162,7 @@ class Player:
         if self.is_killer:
             s = KILLER_SPEED
             if self.miss_slow > 0: s *= 0.8
+            if self.window_slow > 0: s = min(s, WINDOW_SLOW_SPEED)
         else:
             s = WOUNDED_SPEED if self.state == WOUNDED else SURV_SPEED
         if self.speed_boost > 0: s *= self.speed_mult
@@ -230,7 +233,6 @@ class GameServer:
                 if is_killer:
                     x, y = MAP_W - 200, MAP_H - 200
                 else:
-                    # Безопасные позиции — вне стен
                     SURVIVOR_SPAWNS = [
                         (200, 150),
                         (200, 350),
@@ -239,7 +241,6 @@ class GameServer:
                     idx = min(self.spawn_survivor, len(SURVIVOR_SPAWNS) - 1)
                     x, y = SURVIVOR_SPAWNS[idx]
                     self.spawn_survivor += 1
-                # Страховка от спавна в стене
                 x, y = self.map.nearest_free(x, y, is_killer, PLAYER_SIZE)
                 p = Player(pid, msg['char'], x, y)
                 if p.char == ROTTEN: p.killer_hint = 180
@@ -305,11 +306,18 @@ class GameServer:
                     if in_w and not p.was_in_window:
                         p.speed_boost = 60; p.speed_mult = 1.25
                     p.was_in_window = in_w
+                # Убийца: проход через окно → -скорость на 4 сек
+                if p.is_killer:
+                    in_w = self.map.check_windows(p.x, p.y, PLAYER_SIZE)
+                    if in_w and not p.was_in_window:
+                        p.window_slow = 240        # 240 тиков = 4 сек при 60 FPS
+                    p.was_in_window = in_w
 
-            for a in ('speed_boost', 'killer_hint', 'attack_cd', 'miss_slow', 'stalker_cd'):
+            for a in ('speed_boost', 'killer_hint', 'attack_cd', 'miss_slow',
+                      'stalker_cd', 'window_slow'):
                 v = getattr(p, a)
                 if v > 0: setattr(p, a, v - 1)
-            # Сталкер: таймер 5с (300 тиков), уменьшается каждый тик
+            # Сталкер: таймер 5с (300 тиков)
             if p.char == JASON and p.invisible > 0:
                 p.invisible -= 1
 
@@ -821,7 +829,6 @@ class GameWidget(Widget):
 
             for pid, p in self.client.players.items():
                 if p['state'] == DEAD: continue
-                # Сталкер: Джэйсон невидим для выживших, но себя видит
                 if p['is_killer'] and p['invisible'] and pid != self.client.pid:
                     continue
 
@@ -831,7 +838,6 @@ class GameWidget(Widget):
                 if sy + size_px < 0 or sy - size_px > self.height: continue
 
                 alpha = 1.0
-                # Джэйсон сам видит себя полупрозрачным во время сталкера
                 if pid == self.client.pid and me['is_killer'] and me['invisible']:
                     alpha = 0.3
 
