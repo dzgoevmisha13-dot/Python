@@ -32,13 +32,18 @@ def extract_framed(buf):
 MAP_W, MAP_H = 2400, 1800
 PLAYER_SIZE = 40
 SURV_SPEED = 3.0
-KILLER_SPEED = 6.0           # ×2 от выжившего
-WINDOW_SLOW_SPEED = 2.8      # чуть меньше скорости выжившего (3.0)
+KILLER_SPEED = 6.0
+WINDOW_SLOW_SPEED = 2.8
 WOUNDED_SPEED = 2.2
 GAME_DURATION = 300.0
 PORT = 5555
 
-# Невидимка удалена
+WALL_THICK = 25
+WINDOW_THICK = 25
+WINDOW_LEN = 80
+LOCKER_W = 40
+LOCKER_H = 60
+
 ROTTEN, ATHLETE, MEDIC, JASON = "rotten", "athlete", "medic", "jason"
 SURVIVOR_CHARS = [ROTTEN, ATHLETE, MEDIC]
 
@@ -47,10 +52,10 @@ CHAR_NAMES = {
     JASON: "Джэйсон"
 }
 CHAR_DESC = {
-    ROTTEN: "При уроне — ускорение ×2 на 5с. Видит убийцу 3с в начале",
-    ATHLETE: "Прыжок через окно → +25% скорости на 1с",
-    MEDIC: "Лечит раненого рядом 5 секунд, себя не может",
-    JASON: "Скорость ×2. Удар ранит, промах −20%. Сталкер: невидим 5с. Окно замедляет на 4с",
+    ROTTEN: "При уроне — ускорение ×2 на 5с. Самохил (только ранен): стоять 5с",
+    ATHLETE: "+20% скорости всегда, +30% если ранен",
+    MEDIC: "Лечит раненого 5с. Навигатор к раненому в углу",
+    JASON: "Скорость ×2. Удар, промах −20%. Сталкер 5с (КД 15с). Окно → −скорость 4с",
 }
 HEALTHY, WOUNDED, DEAD = "healthy", "wounded", "dead"
 
@@ -62,6 +67,7 @@ CHAR_COLORS = {
 
 C_GREEN = (0.22, 0.55, 0.22); C_DGREEN = (0.08, 0.27, 0.08)
 C_BROWN = (0.47, 0.29, 0.16); C_LBROWN = (0.65, 0.45, 0.29)
+C_LOCKER = (0.55, 0.35, 0.2); C_LOCKER_EDGE = (0.75, 0.55, 0.35)
 C_RED = (0.78, 0.18, 0.18); C_GRAY = (0.4, 0.4, 0.4)
 C_YELLOW = (0.94, 0.86, 0.35); C_ORANGE = (1.0, 0.59, 0.2)
 C_CYAN = (0.47, 0.78, 0.86); C_DARK = (0.1, 0.1, 0.1)
@@ -84,31 +90,105 @@ def get_local_ip():
     except Exception:
         return "127.0.0.1"
 
+def make_cross(cx, cy, size, thick):
+    h = thick / 2
+    s = size / 2
+    return [
+        (cx - h, cy - s, thick, s - h),
+        (cx - h, cy + h, thick, s - h),
+        (cx - s, cy - h, s - h, thick),
+        (cx + h, cy - h, s - h, thick),
+        (cx - h, cy - h, thick, thick),
+    ]
+
 # ============ КАРТА ============
 class GameMap:
     def __init__(self):
-        self.walls = []; self.windows = []; self.trees = []
+        self.walls = []
+        self.windows = []
+        self.lockers = []
+        self.trees = []
         self.generate()
+
+    def _free(self, r):
+        for w in self.walls:
+            if rect_col(r, w): return False
+        for w in self.windows:
+            if rect_col(r, w): return False
+        for l in self.lockers:
+            if rect_col(r, l): return False
+        return True
+
+    def _add_wall(self, r):
+        if self._free(r):
+            self.walls.append(r); return True
+        return False
+
+    def _add_window(self, r):
+        if self._free(r):
+            self.windows.append(r); return True
+        return False
+
+    def _add_locker(self, r):
+        if self._free(r):
+            self.lockers.append(r); return True
+        return False
+
+    def _add_cross(self, cx, cy, size, thick):
+        parts = make_cross(cx, cy, size, thick)
+        for part in parts:
+            if not self._free(part):
+                return False
+        for part in parts:
+            self.walls.append(part)
+        return True
 
     def generate(self):
         rnd = random.Random(42)
         t = 40
+        # Рамка
         self.walls += [(0, 0, MAP_W, t), (0, MAP_H - t, MAP_W, t),
                        (0, 0, t, MAP_H), (MAP_W - t, 0, t, MAP_H)]
-        self.walls += [(450, 200, 35, 350), (450, 700, 35, 300), (450, 1150, 35, 300)]
-        self.windows += [(450, 550, 35, 150), (450, 1000, 35, 150)]
-        self.walls += [(950, 150, 35, 400), (950, 700, 35, 350), (950, 1250, 35, 400)]
-        self.windows += [(950, 550, 35, 150), (950, 1050, 35, 200)]
-        self.walls += [(1450, 250, 35, 350), (1450, 750, 35, 300), (1450, 1250, 35, 350)]
-        self.windows += [(1450, 600, 35, 150), (1450, 1050, 35, 200)]
-        self.walls += [(1950, 200, 35, 400), (1950, 800, 35, 400), (1950, 1350, 35, 300)]
-        self.windows += [(1950, 600, 35, 200), (1950, 1200, 35, 150)]
-        self.walls += [(100, 650, 300, 35), (600, 900, 250, 35), (1100, 500, 250, 35),
-                       (1650, 900, 250, 35), (1000, 1550, 400, 35)]
-        self.windows += [(400, 650, 200, 35), (850, 900, 250, 35),
-                         (1350, 500, 300, 35), (1900, 900, 200, 35)]
+
+        # Вертикальные стены: 3 сегмента + 2 окна ТОЧНО между ними
+        # Каждое окно касается двух стенок (сверху и снизу)
+        for x in [450, 950, 1450, 1950]:
+            self._add_wall((x, 200, WALL_THICK, 350))         # y 200-550
+            self._add_window((x, 550, WINDOW_THICK, 150))     # y 550-700
+            self._add_wall((x, 700, WALL_THICK, 350))         # y 700-1050
+            self._add_window((x, 1050, WINDOW_THICK, 150))    # y 1050-1200
+            self._add_wall((x, 1200, WALL_THICK, 350))        # y 1200-1550
+
+        # Горизонтальные стены: 2 сегмента + окно ТОЧНО между ними
+        HORIZ_Y = 1400
+        for bay_x0, bay_x1 in [(500, 925), (1000, 1425), (1500, 1925)]:
+            seg_w = (bay_x1 - bay_x0 - 150) // 2
+            self._add_wall((bay_x0, HORIZ_Y, seg_w, WALL_THICK))
+            self._add_window((bay_x0 + seg_w, HORIZ_Y, 150, WINDOW_THICK))
+            self._add_wall((bay_x0 + seg_w + 150, HORIZ_Y, seg_w, WALL_THICK))
+
+        # 2 креста
+        self._add_cross(700, 400, 140, WALL_THICK)
+        self._add_cross(1250, 850, 140, WALL_THICK)
+
+        # Шкафы: 8 штук (было 24), все рядом с вертикальными стенами
+        locker_spots = [
+            (450 - LOCKER_W - 5, 250),     # слева от стены x=450
+            (950 - LOCKER_W - 5, 250),     # слева от стены x=950
+            (450 + WALL_THICK + 5, 1450),  # справа от стены x=450
+            (1450 - LOCKER_W - 5, 250),    # слева от стены x=1450
+            (950 + WALL_THICK + 5, 1450),  # справа от стены x=950
+            (950 - LOCKER_W - 5, 800),     # слева от стены x=950, середина
+            (1450 - LOCKER_W - 5, 800),    # слева от стены x=1450, середина
+            (1950 - LOCKER_W - 5, 800),    # слева от стены x=1950, середина
+        ]
+        for lx, ly in locker_spots:
+            self._add_locker((lx, ly, LOCKER_W, LOCKER_H))
+
+        # Деревья (декор)
         for _ in range(70):
-            tx = rnd.randint(80, MAP_W - 80); ty = rnd.randint(80, MAP_H - 80)
+            tx = rnd.randint(80, MAP_W - 80)
+            ty = rnd.randint(80, MAP_H - 80)
             self.trees.append((tx, ty, rnd.randint(14, 26)))
 
     def check_walls(self, x, y, sz):
@@ -119,9 +199,13 @@ class GameMap:
         r = (x - sz / 2, y - sz / 2, sz, sz)
         return any(rect_col(r, w) for w in self.windows)
 
+    def check_lockers(self, x, y, sz):
+        r = (x - sz / 2, y - sz / 2, sz, sz)
+        return any(rect_col(r, l) for l in self.lockers)
+
     def can_move(self, x, y, is_killer, sz):
         if self.check_walls(x, y, sz): return False
-        # окна больше не блокируют убийцу — он "проламывает" стекло (медленно)
+        if self.check_lockers(x, y, sz): return False
         if x < sz / 2 or x > MAP_W - sz / 2 or y < sz / 2 or y > MAP_H - sz / 2: return False
         return True
 
@@ -132,7 +216,6 @@ class GameMap:
         return x, y
 
     def nearest_free(self, x, y, is_killer, sz):
-        """Ищет ближайшую свободную точку (страховка от спавна в стене)."""
         if self.can_move(x, y, is_killer, sz):
             return x, y
         for r in range(40, 800, 40):
@@ -144,6 +227,20 @@ class GameMap:
                         return nx, ny
         return x, y
 
+    def find_locker_near(self, x, y, radius=70):
+        best, best_d = None, radius
+        for i, l in enumerate(self.lockers):
+            cx = l[0] + l[2] / 2
+            cy = l[1] + l[3] / 2
+            d = math.hypot(x - cx, y - cy)
+            if d < best_d:
+                best_d = d; best = i
+        return best
+
+    def locker_center(self, idx):
+        l = self.lockers[idx]
+        return l[0] + l[2] / 2, l[1] + l[3] / 2
+
 # ============ ИГРОК ============
 class Player:
     def __init__(self, pid, char, x, y):
@@ -152,11 +249,14 @@ class Player:
         self.state = HEALTHY
         self.is_killer = (char == JASON)
         self.speed_boost = 0; self.speed_mult = 1.0
-        self.invisible = 0; self.killer_hint = 0
+        self.invisible = 0
         self.attack_cd = 0; self.miss_slow = 0; self.stalker_cd = 0
-        self.window_slow = 0                    # 4с после прохода через окно
+        self.window_slow = 0
         self.heal_time = 0; self.heal_target = None; self.heal_start = (0, 0)
+        self.self_heal_time = 0; self.self_heal_start = (0, 0)
         self.was_in_window = False
+        self.in_locker = None
+        self.was_hide = False
 
     def get_speed(self):
         if self.is_killer:
@@ -165,6 +265,10 @@ class Player:
             if self.window_slow > 0: s = min(s, WINDOW_SLOW_SPEED)
         else:
             s = WOUNDED_SPEED if self.state == WOUNDED else SURV_SPEED
+            if self.char == ATHLETE:
+                s *= 1.2
+                if self.state == WOUNDED:
+                    s *= 1.3
         if self.speed_boost > 0: s *= self.speed_mult
         return s
 
@@ -174,7 +278,8 @@ class Player:
             'state': self.state, 'is_killer': self.is_killer,
             'invisible': (self.invisible > 0) if self.is_killer else False,
             'healing': self.heal_time > 0,
-            'killer_hint': self.killer_hint > 0,
+            'in_locker': self.in_locker is not None,
+            'self_healing': self.self_heal_time > 0,
         }
 
 # ============ СЕРВЕР ============
@@ -233,17 +338,12 @@ class GameServer:
                 if is_killer:
                     x, y = MAP_W - 200, MAP_H - 200
                 else:
-                    SURVIVOR_SPAWNS = [
-                        (200, 150),
-                        (200, 350),
-                        (200, 550),
-                    ]
-                    idx = min(self.spawn_survivor, len(SURVIVOR_SPAWNS) - 1)
-                    x, y = SURVIVOR_SPAWNS[idx]
+                    spawns = [(200, 150), (200, 350), (200, 550)]
+                    idx = min(self.spawn_survivor, len(spawns) - 1)
+                    x, y = spawns[idx]
                     self.spawn_survivor += 1
                 x, y = self.map.nearest_free(x, y, is_killer, PLAYER_SIZE)
                 p = Player(pid, msg['char'], x, y)
-                if p.char == ROTTEN: p.killer_hint = 180
                 self.players[pid] = p
                 self.inputs[pid] = {}
             conn.settimeout(None)
@@ -295,37 +395,57 @@ class GameServer:
         for pid, p in list(self.players.items()):
             if p.state == DEAD: continue
             k = self.inputs.get(pid, {})
-            dx = (1 if k.get('right') else 0) - (1 if k.get('left') else 0)
-            dy = (1 if k.get('up') else 0) - (1 if k.get('down') else 0)
-            if dx or dy:
-                L = math.hypot(dx, dy); dx /= L; dy /= L
-                sp = p.get_speed() * dt * 60
-                p.x, p.y = self.map.move(p.x, p.y, dx * sp, dy * sp, p.is_killer, PLAYER_SIZE)
-                if p.char == ATHLETE and not p.is_killer:
-                    in_w = self.map.check_windows(p.x, p.y, PLAYER_SIZE)
-                    if in_w and not p.was_in_window:
-                        p.speed_boost = 60; p.speed_mult = 1.25
-                    p.was_in_window = in_w
-                # Убийца: проход через окно → -скорость на 4 сек
-                if p.is_killer:
-                    in_w = self.map.check_windows(p.x, p.y, PLAYER_SIZE)
-                    if in_w and not p.was_in_window:
-                        p.window_slow = 240        # 240 тиков = 4 сек при 60 FPS
-                    p.was_in_window = in_w
+            moving = False
 
-            for a in ('speed_boost', 'killer_hint', 'attack_cd', 'miss_slow',
+            # --- В шкафу ---
+            if p.in_locker is not None:
+                hide_now = k.get('hide', False)
+                if hide_now and not p.was_hide:
+                    lidx = p.in_locker
+                    lcx, lcy = self.map.locker_center(lidx)
+                    nx, ny = self.map.nearest_free(lcx, lcy, p.is_killer, PLAYER_SIZE)
+                    p.x, p.y = nx, ny
+                    p.in_locker = None
+                p.was_hide = hide_now
+            else:
+                dx = (1 if k.get('right') else 0) - (1 if k.get('left') else 0)
+                dy = (1 if k.get('up') else 0) - (1 if k.get('down') else 0)
+                moving = bool(dx or dy)
+                if moving:
+                    L = math.hypot(dx, dy); dx /= L; dy /= L
+                    sp = p.get_speed() * dt * 60
+                    p.x, p.y = self.map.move(p.x, p.y, dx * sp, dy * sp,
+                                              p.is_killer, PLAYER_SIZE)
+                    if p.is_killer:
+                        in_w = self.map.check_windows(p.x, p.y, PLAYER_SIZE)
+                        if in_w and not p.was_in_window:
+                            p.window_slow = 240
+                        p.was_in_window = in_w
+
+                hide_now = k.get('hide', False)
+                if hide_now and not p.was_hide:
+                    lidx = self.map.find_locker_near(p.x, p.y, radius=70)
+                    if lidx is not None:
+                        p.in_locker = lidx
+                        p.x, p.y = self.map.locker_center(lidx)
+                p.was_hide = hide_now
+
+            # --- Таймеры ---
+            for a in ('speed_boost', 'attack_cd', 'miss_slow',
                       'stalker_cd', 'window_slow'):
                 v = getattr(p, a)
                 if v > 0: setattr(p, a, v - 1)
-            # Сталкер: таймер 5с (300 тиков)
             if p.char == JASON and p.invisible > 0:
                 p.invisible -= 1
 
+            # --- Убийца: атака ---
             if p.is_killer and k.get('attack') and p.attack_cd <= 0:
-                p.attack_cd = 40; hit = False
-                p.invisible = 0                    # атака раскрывает сталкера
+                p.attack_cd = 40
+                p.invisible = 0
+                hit = False
                 for op, o in self.players.items():
                     if op == pid or o.is_killer or o.state == DEAD: continue
+                    if o.in_locker is not None: continue
                     if dist((p.x, p.y), (o.x, o.y)) < 70:
                         if o.state == HEALTHY:
                             o.state = WOUNDED
@@ -333,13 +453,33 @@ class GameServer:
                                 o.speed_boost = 300; o.speed_mult = 2.0
                         elif o.state == WOUNDED:
                             o.state = DEAD
-                        hit = True; break
+                        hit = True
+                # По шкафам
+                for lidx, locker in enumerate(self.map.lockers):
+                    lcx = locker[0] + locker[2] / 2
+                    lcy = locker[1] + locker[3] / 2
+                    if dist((p.x, p.y), (lcx, lcy)) < 70 + max(locker[2], locker[3]) / 2:
+                        for op, o in self.players.items():
+                            if o.in_locker == lidx and o.state != DEAD:
+                                o.in_locker = None
+                                nx, ny = self.map.nearest_free(lcx, lcy, False, PLAYER_SIZE)
+                                o.x, o.y = nx, ny
+                                if o.state == HEALTHY:
+                                    o.state = WOUNDED
+                                    if o.char == ROTTEN:
+                                        o.speed_boost = 300; o.speed_mult = 2.0
+                                elif o.state == WOUNDED:
+                                    o.state = DEAD
+                                hit = True
                 if not hit: p.miss_slow = 60
 
+            # --- Сталкер ---
             if p.is_killer and k.get('stalker') and p.stalker_cd <= 0:
-                p.invisible = 300; p.stalker_cd = 900
+                p.invisible = 300
+                p.stalker_cd = 900
 
-            if p.char == MEDIC and p.state != DEAD and k.get('heal'):
+            # --- Медик: лечение ---
+            if p.char == MEDIC and p.state != DEAD and k.get('heal') and not moving:
                 if p.heal_time == 0:
                     for op, o in self.players.items():
                         if op == pid or o.is_killer: continue
@@ -357,6 +497,22 @@ class GameServer:
                             p.heal_target = None
             elif p.char == MEDIC and p.heal_time > 0 and not k.get('heal'):
                 p.heal_time = 0; p.heal_target = None
+
+            # --- Гнилой: самохил ---
+            if p.char == ROTTEN and p.state == WOUNDED and k.get('self_heal'):
+                if p.self_heal_time == 0:
+                    p.self_heal_start = (p.x, p.y)
+                    p.self_heal_time = 300
+                else:
+                    if dist((p.x, p.y), p.self_heal_start) > 4:
+                        p.self_heal_time = 0
+                    else:
+                        p.self_heal_time -= 1
+                        if p.self_heal_time <= 0:
+                            p.state = HEALTHY
+                            p.self_heal_time = 0
+            elif p.char == ROTTEN and p.self_heal_time > 0:
+                p.self_heal_time = 0
 
         alive = [p for p in self.players.values() if not p.is_killer and p.state != DEAD]
         has_killer = any(p.is_killer for p in self.players.values())
@@ -407,17 +563,13 @@ class GameClient:
                 except socket.timeout:
                     break
                 if not data:
-                    self.error = "Соединение закрыто"
-                    return False
+                    self.error = "Соединение закрыто"; return False
                 buf += data
                 while True:
                     msg_bytes, buf = extract_framed(buf)
-                    if msg_bytes is None:
-                        break
-                    try:
-                        m = pickle.loads(msg_bytes)
-                    except Exception:
-                        continue
+                    if msg_bytes is None: break
+                    try: m = pickle.loads(msg_bytes)
+                    except Exception: continue
                     if m.get('type') == 'error':
                         self.error = m.get('msg', 'Ошибка сервера')
                         self.sock.close(); self.sock = None
@@ -443,12 +595,9 @@ class GameClient:
                 buf += data
                 while True:
                     msg_bytes, buf = extract_framed(buf)
-                    if msg_bytes is None:
-                        break
-                    try:
-                        m = pickle.loads(msg_bytes)
-                    except Exception:
-                        continue
+                    if msg_bytes is None: break
+                    try: m = pickle.loads(msg_bytes)
+                    except Exception: continue
                     if m.get('type') == 'state':
                         self.players = m['players']
                         self.time_left = m['time_left']
@@ -531,11 +680,11 @@ class CharSelectScreen(Screen):
         col = CHAR_COLORS[ch]
         btn = Button(
             text=f"[b]{CHAR_NAMES[ch]}[/b] — {role}\n{CHAR_DESC[ch]}",
-            markup=True, font_size=dp(14),
+            markup=True, font_size=dp(13),
             background_normal='',
             background_color=(col[0] * 0.55, col[1] * 0.55, col[2] * 0.55, 1),
             color=C_WHITE,
-            size_hint=(1, None), height=dp(80),
+            size_hint=(1, None), height=dp(85),
             halign='center', valign='middle'
         )
         btn.bind(on_press=lambda *a, c=ch: self.app.select_char(c))
@@ -565,10 +714,8 @@ class JoinScreen(Screen):
 
     def _on_connect(self, *args):
         self.ip_input.focus = False
-        try:
-            Window.release_all_keyboards()
-        except Exception:
-            pass
+        try: Window.release_all_keyboards()
+        except Exception: pass
         self.app.pending_ip = self.ip_input.text.strip() or "127.0.0.1"
         self.app.sm.current = 'charselect'
 
@@ -610,9 +757,9 @@ class GameScreen(Screen):
         self.lobby_widgets.append(self.status_label)
 
         self.game_widget = None
-        self.hud_labels = []
         self.action_buttons = []
         self._tick_event = None
+        self.nav_label = None
 
     def on_enter(self):
         if not self._tick_event:
@@ -686,9 +833,20 @@ class GameScreen(Screen):
                 self._make_btn("СТАЛК", 0.32, 'stalker', (0.4, 0.1, 0.4, 1))
             elif me['char'] == MEDIC:
                 self._make_btn("ЛЕЧИТЬ", 0.10, 'heal', C_GREEN)
+                self._make_btn("СПРЯТ", 0.32, 'hide', C_GRAY)
+                self.nav_label = Label(text="Навигатор: ...", font_size=dp(12),
+                                       color=C_CYAN, size_hint=(0.5, None),
+                                       height=dp(22),
+                                       pos_hint={'x': 0.02, 'top': 0.86})
+                self.container.add_widget(self.nav_label)
+            elif me['char'] == ROTTEN:
+                self._make_btn("САМОХИЛ", 0.10, 'self_heal', C_GREEN)
+                self._make_btn("СПРЯТ", 0.32, 'hide', C_GRAY)
+            elif me['char'] == ATHLETE:
+                self._make_btn("СПРЯТ", 0.10, 'hide', C_GRAY)
 
     def _make_btn(self, text, y, key, color):
-        btn = Button(text=text, font_size=dp(15), bold=True,
+        btn = Button(text=text, font_size=dp(14), bold=True,
                      size_hint=(None, None), size=(dp(90), dp(90)),
                      pos_hint={'right': 0.98, 'y': y},
                      background_normal='', background_color=color)
@@ -814,6 +972,17 @@ class GameWidget(Widget):
                     Color(*C_WHITE)
                     Line(rectangle=(sx, sy, sw, sh), width=2)
 
+            for l in self.game_map.lockers:
+                sx, sy = w2s(l[0], l[1])
+                sw, sh = l[2] * zoom, l[3] * zoom
+                if sx < self.width and sy < self.height and sx + sw > 0 and sy + sh > 0:
+                    Color(*C_LOCKER)
+                    Rectangle(pos=(sx, sy), size=(sw, sh))
+                    Color(*C_LOCKER_EDGE)
+                    Line(rectangle=(sx, sy, sw, sh), width=2)
+                    Color(0.9, 0.85, 0.4)
+                    Line(circle=(sx + sw * 0.75, sy + sh * 0.5, sw * 0.1), width=2)
+
             for w in self.game_map.walls:
                 sx, sy = w2s(w[0], w[1])
                 sw, sh = w[2] * zoom, w[3] * zoom
@@ -823,12 +992,10 @@ class GameWidget(Widget):
                     Color(*C_LBROWN)
                     Line(rectangle=(sx, sy, sw, sh), width=2)
 
-            killer_pos = None
-            for pid, p in self.client.players.items():
-                if p['is_killer']: killer_pos = (p['x'], p['y'])
-
             for pid, p in self.client.players.items():
                 if p['state'] == DEAD: continue
+                if p.get('in_locker') and pid != self.client.pid:
+                    continue
                 if p['is_killer'] and p['invisible'] and pid != self.client.pid:
                     continue
 
@@ -840,6 +1007,8 @@ class GameWidget(Widget):
                 alpha = 1.0
                 if pid == self.client.pid and me['is_killer'] and me['invisible']:
                     alpha = 0.3
+                if pid == self.client.pid and me.get('in_locker'):
+                    alpha = 0.5
 
                 col = CHAR_COLORS[p['char']]
                 if p['state'] == WOUNDED:
@@ -851,15 +1020,12 @@ class GameWidget(Widget):
                 Color(1, 1, 1, alpha)
                 Line(circle=(sx, sy, size_px / 2), width=2)
 
-                if p['healing']:
+                if p.get('healing'):
                     Color(*C_YELLOW)
                     Line(circle=(sx, sy, size_px / 2 + 8), width=3)
-
-            if (me['char'] == ROTTEN and me['state'] != DEAD
-                    and me.get('killer_hint') and killer_pos):
-                sx, sy = w2s(killer_pos[0], killer_pos[1])
-                Color(*C_RED)
-                Line(circle=(sx, sy, PLAYER_SIZE * zoom), width=4)
+                if p.get('self_healing'):
+                    Color(*C_GREEN)
+                    Line(circle=(sx, sy, size_px / 2 + 8), width=3)
 
             if self.joystick_active and self.joystick_center:
                 cx, cy = self.joystick_center
@@ -885,6 +1051,29 @@ class GameWidget(Widget):
             self.screen.state_label.color = {
                 'healthy': C_GREEN, 'wounded': C_ORANGE, 'dead': C_GRAY
             }.get(st, C_WHITE)
+
+        if (self.screen.nav_label is not None
+                and me['char'] == MEDIC and me['state'] != DEAD):
+            wounded = [(p, dist((me['x'], me['y']), (p['x'], p['y'])))
+                       for pid, p in self.client.players.items()
+                       if pid != self.client.pid and not p['is_killer']
+                       and p['state'] == WOUNDED]
+            if wounded:
+                target, d = min(wounded, key=lambda x: x[1])
+                dx = target['x'] - me['x']
+                dy = target['y'] - me['y']
+                if abs(dx) < 20:
+                    arrow = "↑" if dy > 0 else "↓"
+                elif abs(dy) < 20:
+                    arrow = "→" if dx > 0 else "←"
+                else:
+                    if dx > 0 and dy > 0: arrow = "↗"
+                    elif dx > 0 and dy < 0: arrow = "↘"
+                    elif dx < 0 and dy > 0: arrow = "↖"
+                    else: arrow = "↙"
+                self.screen.nav_label.text = f"Навигатор: {arrow} {int(d)}px"
+            else:
+                self.screen.nav_label.text = "Навигатор: раненых нет"
 
 # ============ APP ============
 class KillerApp(App):
@@ -912,10 +1101,8 @@ class KillerApp(App):
         return False
 
     def _dismiss_keyboard(self):
-        try:
-            Window.release_all_keyboards()
-        except Exception:
-            pass
+        try: Window.release_all_keyboards()
+        except Exception: pass
 
     def _show_error(self, msg):
         content = BoxLayout(orientation='vertical', spacing=dp(10), padding=dp(10))
