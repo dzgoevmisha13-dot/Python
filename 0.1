@@ -15,13 +15,12 @@ from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.metrics import dp
 
-# ============ ФРЕЙМИНГ (длина + payload) ============
+# ============ ФРЕЙМИНГ ============
 def send_framed(sock, obj):
     data = pickle.dumps(obj)
     sock.sendall(struct.pack('!I', len(data)) + data)
 
 def extract_framed(buf):
-    """Возвращает (msg_bytes или None, остаток буфера)."""
     if len(buf) < 4:
         return None, buf
     length = struct.unpack('!I', buf[:4])[0]
@@ -193,7 +192,6 @@ class GameServer:
         pid = None
         buf = b''
         try:
-            # --- Framed handshake ---
             conn.settimeout(10)
             msg_bytes = None
             while msg_bytes is None:
@@ -225,14 +223,11 @@ class GameServer:
                 if p.char == ROTTEN: p.killer_hint = 180
                 self.players[pid] = p
                 self.inputs[pid] = {}
-                # ВАЖНО: НЕ добавляем в self.clients здесь — иначе broadcast
-                # может отправить state раньше 'joined', и клиент не узнает pid
             conn.settimeout(None)
             send_framed(conn, {'type': 'joined', 'pid': pid})
             with self.lock:
-                self.clients[pid] = conn  # теперь broadcast видит нас
+                self.clients[pid] = conn
 
-            # --- Framed main loop ---
             while self.running:
                 data = conn.recv(8192)
                 if not data: break
@@ -278,7 +273,6 @@ class GameServer:
             if p.state == DEAD: continue
             k = self.inputs.get(pid, {})
             dx = (1 if k.get('right') else 0) - (1 if k.get('left') else 0)
-            # ФИКС ОСИ Y: в Kivy Y растёт вверх, 'up' → +Y, 'down' → -Y
             dy = (1 if k.get('up') else 0) - (1 if k.get('down') else 0)
             if dx or dy:
                 L = math.hypot(dx, dy); dx /= L; dy /= L
@@ -402,7 +396,6 @@ class GameClient:
                         self.sock.settimeout(None)
                         threading.Thread(target=self._recv, daemon=True).start()
                         return True
-                    # другие типы (state) — игнорируем, ждём 'joined'
             self.error = "Таймаут: сервер не прислал подтверждение"
             return False
         except Exception as e:
@@ -414,8 +407,7 @@ class GameClient:
         while self.running:
             try:
                 data = self.sock.recv(32768)
-                if not data:
-                    break
+                if not data: break
                 buf += data
                 while True:
                     msg_bytes, buf = extract_framed(buf)
@@ -472,7 +464,6 @@ class MenuScreen(Screen):
                    size_hint=(0.7, 0.12), pos_hint={'center_x': 0.5},
                    background_color=(0.6, 0.2, 0.2, 1))
         b.bind(on_press=lambda *a: self.app.stop()); root.add_widget(b)
-
         root.add_widget(Label(text="", size_hint=(1, 0.2)))
         self.add_widget(root)
 
@@ -481,19 +472,19 @@ class CharSelectScreen(Screen):
         super().__init__(**kwargs)
         self.app = app
         root = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(8))
-        root.add_widget(Label(text="Выбор героя", font_size=dp(28), bold=True,
+        root.add_widget(Label(text="Выбор героя", font_size=dp(26), bold=True,
                               size_hint=(1, 0.1)))
-        scroll = ScrollView(size_hint=(1, 0.8))
+        scroll = ScrollView(size_hint=(1, 0.8), do_scroll_x=False)
         inner = BoxLayout(orientation='vertical', size_hint=(1, None), spacing=dp(8))
         inner.bind(minimum_height=inner.setter('height'))
 
-        inner.add_widget(Label(text="ВЫЖИВШИЕ (макс 4)", font_size=dp(16),
-                               color=C_GREEN, size_hint=(1, None), height=dp(30)))
+        inner.add_widget(Label(text="ВЫЖИВШИЕ (макс 4)", font_size=dp(15),
+                               color=C_GREEN, size_hint=(1, None), height=dp(28)))
         for ch in SURVIVOR_CHARS:
             inner.add_widget(self._row(ch, "ВЫЖИВШИЙ"))
 
-        inner.add_widget(Label(text="УБИЙЦА (макс 1)", font_size=dp(16),
-                               color=C_RED, size_hint=(1, None), height=dp(30)))
+        inner.add_widget(Label(text="УБИЙЦА (макс 1)", font_size=dp(15),
+                               color=C_RED, size_hint=(1, None), height=dp(28)))
         inner.add_widget(self._row(JASON, "УБИЙЦА"))
 
         scroll.add_widget(inner)
@@ -512,7 +503,7 @@ class CharSelectScreen(Screen):
             background_normal='',
             background_color=(col[0] * 0.55, col[1] * 0.55, col[2] * 0.55, 1),
             color=C_WHITE,
-            size_hint=(1, None), height=dp(85),
+            size_hint=(1, None), height=dp(80),
             halign='center', valign='middle'
         )
         btn.bind(on_press=lambda *a, c=ch: self.app.select_char(c))
@@ -541,6 +532,12 @@ class JoinScreen(Screen):
         self.add_widget(root)
 
     def _on_connect(self, *args):
+        # ФИКС: убираем клавиатуру — она перекрывает кнопки в CharSelect
+        self.ip_input.focus = False
+        try:
+            Window.release_all_keyboards()
+        except Exception:
+            pass
         self.app.pending_ip = self.ip_input.text.strip() or "127.0.0.1"
         self.app.sm.current = 'charselect'
 
@@ -556,7 +553,6 @@ class GameScreen(Screen):
         self.container = FloatLayout()
         self.add_widget(self.container)
 
-        # Лобби
         self.lobby_widgets = []
         title = Label(text="ЛОББИ", font_size=dp(30), bold=True,
                       size_hint=(1, None), height=dp(60),
@@ -708,7 +704,6 @@ class GameWidget(Widget):
         self.joystick_center = None
         self.joystick_current = None
 
-    # --- Тач-управление ---
     def on_touch_down(self, touch):
         if touch.x < self.width * 0.55 and touch.y < self.height * 0.65:
             self.joystick_active = True
@@ -727,7 +722,7 @@ class GameWidget(Widget):
             self.screen.move_keys = {}
             if dx > th: self.screen.move_keys['right'] = True
             if dx < -th: self.screen.move_keys['left'] = True
-            if dy > th: self.screen.move_keys['up'] = True      # в Kivy Y растёт вверх
+            if dy > th: self.screen.move_keys['up'] = True
             if dy < -th: self.screen.move_keys['down'] = True
             return True
         return super().on_touch_move(touch)
@@ -742,7 +737,6 @@ class GameWidget(Widget):
             return True
         return super().on_touch_up(touch)
 
-    # --- Отрисовка ---
     def redraw(self, *args):
         self.canvas.clear()
         me = self.client.players.get(self.client.pid)
@@ -771,7 +765,6 @@ class GameWidget(Widget):
             Color(*C_DGREEN)
             Rectangle(pos=self.pos, size=self.size)
 
-            # Деревья
             for tx, ty, tr in self.game_map.trees:
                 sx, sy = w2s(tx, ty)
                 r = tr * zoom
@@ -781,7 +774,6 @@ class GameWidget(Widget):
                     Color(0.08, 0.27, 0.08)
                     Line(circle=(sx, sy, r), width=2)
 
-            # Окна
             for w in self.game_map.windows:
                 sx, sy = w2s(w[0], w[1])
                 sw, sh = w[2] * zoom, w[3] * zoom
@@ -791,7 +783,6 @@ class GameWidget(Widget):
                     Color(*C_WHITE)
                     Line(rectangle=(sx, sy, sw, sh), width=2)
 
-            # Стены
             for w in self.game_map.walls:
                 sx, sy = w2s(w[0], w[1])
                 sw, sh = w[2] * zoom, w[3] * zoom
@@ -801,7 +792,6 @@ class GameWidget(Widget):
                     Color(*C_LBROWN)
                     Line(rectangle=(sx, sy, sw, sh), width=2)
 
-            # Игроки
             killer_pos = None
             for pid, p in self.client.players.items():
                 if p['is_killer']: killer_pos = (p['x'], p['y'])
@@ -836,14 +826,12 @@ class GameWidget(Widget):
                     Color(*C_YELLOW)
                     Line(circle=(sx, sy, size_px / 2 + 8), width=3)
 
-            # Гнилой: видит убийцу 3с
             if (me['char'] == ROTTEN and me['state'] != DEAD
                     and me.get('killer_hint') and killer_pos):
                 sx, sy = w2s(killer_pos[0], killer_pos[1])
                 Color(*C_RED)
                 Line(circle=(sx, sy, PLAYER_SIZE * zoom), width=4)
 
-            # Джойстик
             if self.joystick_active and self.joystick_center:
                 cx, cy = self.joystick_center
                 Color(1, 1, 1, 0.25)
@@ -857,7 +845,6 @@ class GameWidget(Widget):
                     Ellipse(pos=(cx + dx - dp(22), cy + dy - dp(22)),
                             size=(dp(44), dp(44)))
 
-        # Обновление HUD
         if hasattr(self.screen, 'timer_label'):
             t = int(max(0, self.client.time_left))
             m, s = divmod(t, 60)
@@ -878,6 +865,8 @@ class KillerApp(App):
         self.is_host = False
         self.pending_action = None
         self.pending_ip = "127.0.0.1"
+        self._connecting = False
+        self._conn_popup = None
 
         self.sm = ScreenManager()
         self.sm.add_widget(MenuScreen(self, name='menu'))
@@ -886,73 +875,166 @@ class KillerApp(App):
         return self.sm
 
     def _on_key(self, window, key, *args):
-        if key == 27:  # ESC / Back
+        if key == 27:
             if self.sm.current == 'menu':
                 return False
             self.go_menu()
             return True
         return False
 
+    def _dismiss_keyboard(self):
+        try:
+            Window.release_all_keyboards()
+        except Exception:
+            pass
+
+    def _show_error(self, msg):
+        content = BoxLayout(orientation='vertical', spacing=dp(10), padding=dp(10))
+        content.add_widget(Label(text=msg, font_size=dp(15)))
+        btn = Button(text='OK', size_hint=(0.5, 0.4),
+                     pos_hint={'center_x': 0.5}, font_size=dp(18))
+        content.add_widget(btn)
+        popup = Popup(title='Ошибка', content=content,
+                      size_hint=(0.8, 0.4), auto_dismiss=False)
+        btn.bind(on_press=popup.dismiss)
+        popup.open()
+
+    def _show_connecting(self, text):
+        if self._conn_popup:
+            try: self._conn_popup.dismiss()
+            except Exception: pass
+        content = BoxLayout(orientation='vertical', spacing=dp(10), padding=dp(10))
+        content.add_widget(Label(text=text, font_size=dp(16)))
+        self._conn_popup = Popup(title='Подключение', content=content,
+                                 size_hint=(0.8, 0.3), auto_dismiss=False)
+        self._conn_popup.open()
+
+    def _hide_connecting(self):
+        if self._conn_popup:
+            try: self._conn_popup.dismiss()
+            except Exception: pass
+            self._conn_popup = None
+
     def go_menu(self):
         self.cleanup()
+        self.pending_action = None
+        self._connecting = False
         self.sm.current = 'menu'
 
     def go_host(self):
+        self._dismiss_keyboard()
         self.pending_action = 'host'
         self.sm.current = 'charselect'
 
     def go_join(self):
+        self._dismiss_keyboard()
         self.pending_action = 'join'
         self.sm.current = 'join'
 
     def select_char(self, char):
+        # ФИКС: убираем клавиатуру перед подключением
+        self._dismiss_keyboard()
+        # ФИКС: не запускаем повторно, если уже подключаемся
+        if self._connecting:
+            return
         if self.pending_action == 'host':
             self._start_host(char)
         else:
             self._start_join(self.pending_ip, char)
 
     def _start_host(self, char):
+        self._connecting = True
+        self._show_connecting('Запуск сервера...')
         self.server = GameServer(PORT)
         self.server.start()
-        self._connect_and_go('127.0.0.1', char, is_host=True)
+
+        def worker():
+            c = GameClient()
+            ok = c.connect('127.0.0.1', char)
+            Clock.schedule_once(
+                lambda dt: self._finish_connect(c, ok, char, True), 0)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _start_join(self, ip, char):
-        self._connect_and_go(ip, char, is_host=False)
+        self._connecting = True
+        self._show_connecting(f'Подключение к {ip}...')
 
-    def _connect_and_go(self, ip, char, is_host):
-        self.client = GameClient()
-        if not self.client.connect(ip, char):
-            err = self.client.error or "Ошибка подключения"
+        def worker():
+            c = GameClient()
+            ok = c.connect(ip, char)
+            Clock.schedule_once(
+                lambda dt: self._finish_connect(c, ok, char, False), 0)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_connect(self, client, ok, char, is_host):
+        self._hide_connecting()
+        self._connecting = False
+
+        if not ok:
+            err = client.error or "Ошибка подключения"
+            try: client.close()
+            except Exception: pass
+            if self.server:
+                try: self.server.stop()
+                except Exception: pass
+                self.server = None
             self.client = None
-            if self.server: self.server.stop(); self.server = None
             self.sm.current = 'menu'
-            Popup(title='Ошибка', content=Label(text=err),
-                  size_hint=(0.75, 0.3)).open()
+            self._show_error(err)
             return
-        if self.client.pid is None:
-            self.client.close(); self.client = None
-            if self.server: self.server.stop(); self.server = None
+
+        if client.pid is None:
+            try: client.close()
+            except Exception: pass
+            if self.server:
+                try: self.server.stop()
+                except Exception: pass
+                self.server = None
+            self.client = None
             self.sm.current = 'menu'
-            Popup(title='Ошибка', content=Label(
-                text="Сервер не прислал PID игрока"),
-                size_hint=(0.75, 0.3)).open()
+            self._show_error("Сервер не прислал PID игрока")
             return
+
+        self.client = client
         self.is_host = is_host
-        game_map = GameMap()
-        for s in list(self.sm.screens):
-            if s.name == 'game':
-                self.sm.remove_widget(s)
-        gs = GameScreen(self, self.client, is_host, game_map, name='game')
-        self.sm.add_widget(gs)
-        self.sm.current = 'game'
+
+        try:
+            game_map = GameMap()
+            for s in list(self.sm.screens):
+                if s.name == 'game':
+                    self.sm.remove_widget(s)
+            gs = GameScreen(self, self.client, is_host, game_map, name='game')
+            self.sm.add_widget(gs)
+            self.sm.current = 'game'
+        except Exception as e:
+            import traceback; traceback.print_exc()
+            try: client.close()
+            except Exception: pass
+            if self.server:
+                try: self.server.stop()
+                except Exception: pass
+                self.server = None
+            self.client = None
+            self.sm.current = 'menu'
+            self._show_error(f"Ошибка создания игры: {e}")
 
     def return_to_menu(self):
         self.cleanup()
+        self.pending_action = None
+        self._connecting = False
         self.sm.current = 'menu'
 
     def cleanup(self):
-        if self.client: self.client.close(); self.client = None
-        if self.server: self.server.stop(); self.server = None
+        if self.client:
+            try: self.client.close()
+            except Exception: pass
+            self.client = None
+        if self.server:
+            try: self.server.stop()
+            except Exception: pass
+            self.server = None
 
     def on_stop(self):
         self.cleanup()
