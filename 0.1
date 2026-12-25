@@ -37,25 +37,25 @@ WOUNDED_SPEED = 2.2
 GAME_DURATION = 300.0
 PORT = 5555
 
-ROTTEN, ATHLETE, MEDIC, INVISIBLE, JASON = "rotten", "athlete", "medic", "invisible", "jason"
-SURVIVOR_CHARS = [ROTTEN, ATHLETE, MEDIC, INVISIBLE]
+# Невидимка удалена
+ROTTEN, ATHLETE, MEDIC, JASON = "rotten", "athlete", "medic", "jason"
+SURVIVOR_CHARS = [ROTTEN, ATHLETE, MEDIC]
 
 CHAR_NAMES = {
     ROTTEN: "Гнилой", ATHLETE: "Спортсмен", MEDIC: "Медик",
-    INVISIBLE: "Невидимка", JASON: "Джэйсон"
+    JASON: "Джэйсон"
 }
 CHAR_DESC = {
     ROTTEN: "При уроне — ускорение ×2 на 5с. Видит убийцу 3с в начале",
     ATHLETE: "Прыжок через окно → +25% скорости на 1с",
     MEDIC: "Лечит раненого рядом 5 секунд, себя не может",
-    INVISIBLE: "Полупрозрачен на расстоянии",
     JASON: "Удар ранит, промах −20% скорости. Сталкер: невидим 5с + видит всех",
 }
 HEALTHY, WOUNDED, DEAD = "healthy", "wounded", "dead"
 
 CHAR_COLORS = {
     ROTTEN: (0.51, 0.63, 0.31), ATHLETE: (0.27, 0.59, 0.86),
-    MEDIC: (0.82, 0.31, 0.31), INVISIBLE: (0.71, 0.71, 0.90),
+    MEDIC: (0.82, 0.31, 0.31),
     JASON: (0.27, 0.08, 0.08)
 }
 
@@ -128,6 +128,19 @@ class GameMap:
         if self.can_move(x + dx, y + dy, is_killer, sz): return x + dx, y + dy
         if self.can_move(x + dx, y, is_killer, sz): return x + dx, y
         if self.can_move(x, y + dy, is_killer, sz): return x, y + dy
+        return x, y
+
+    def nearest_free(self, x, y, is_killer, sz):
+        """Ищет ближайшую свободную точку (страховка от спавна в стене)."""
+        if self.can_move(x, y, is_killer, sz):
+            return x, y
+        for r in range(40, 800, 40):
+            for dx in range(-r, r + 1, 40):
+                for dy in range(-r, r + 1, 40):
+                    if abs(dx) != r and abs(dy) != r: continue
+                    nx, ny = x + dx, y + dy
+                    if self.can_move(nx, ny, is_killer, sz):
+                        return nx, ny
         return x, y
 
 # ============ ИГРОК ============
@@ -211,14 +224,23 @@ class GameServer:
                 if is_killer and killers >= 1:
                     send_framed(conn, {'type': 'error', 'msg': 'Убийца уже есть'})
                     conn.close(); return
-                if not is_killer and survs >= 4:
-                    send_framed(conn, {'type': 'error', 'msg': 'Максимум 4 выживших'})
+                if not is_killer and survs >= 3:
+                    send_framed(conn, {'type': 'error', 'msg': 'Максимум 3 выживших'})
                     conn.close(); return
                 if is_killer:
                     x, y = MAP_W - 200, MAP_H - 200
                 else:
-                    x, y = 200 + self.spawn_survivor * 150, 200
+                    # Безопасные позиции — вне стен
+                    SURVIVOR_SPAWNS = [
+                        (200, 150),
+                        (200, 350),
+                        (200, 550),
+                    ]
+                    idx = min(self.spawn_survivor, len(SURVIVOR_SPAWNS) - 1)
+                    x, y = SURVIVOR_SPAWNS[idx]
                     self.spawn_survivor += 1
+                # Страховка от спавна в стене
+                x, y = self.map.nearest_free(x, y, is_killer, PLAYER_SIZE)
                 p = Player(pid, msg['char'], x, y)
                 if p.char == ROTTEN: p.killer_hint = 180
                 self.players[pid] = p
@@ -287,11 +309,13 @@ class GameServer:
             for a in ('speed_boost', 'killer_hint', 'attack_cd', 'miss_slow', 'stalker_cd'):
                 v = getattr(p, a)
                 if v > 0: setattr(p, a, v - 1)
+            # Сталкер: таймер 5с (300 тиков), уменьшается каждый тик
             if p.char == JASON and p.invisible > 0:
                 p.invisible -= 1
 
             if p.is_killer and k.get('attack') and p.attack_cd <= 0:
                 p.attack_cd = 40; hit = False
+                p.invisible = 0                    # атака раскрывает сталкера
                 for op, o in self.players.items():
                     if op == pid or o.is_killer or o.state == DEAD: continue
                     if dist((p.x, p.y), (o.x, o.y)) < 70:
@@ -478,7 +502,7 @@ class CharSelectScreen(Screen):
         inner = BoxLayout(orientation='vertical', size_hint=(1, None), spacing=dp(8))
         inner.bind(minimum_height=inner.setter('height'))
 
-        inner.add_widget(Label(text="ВЫЖИВШИЕ (макс 4)", font_size=dp(15),
+        inner.add_widget(Label(text="ВЫЖИВШИЕ (макс 3)", font_size=dp(15),
                                color=C_GREEN, size_hint=(1, None), height=dp(28)))
         for ch in SURVIVOR_CHARS:
             inner.add_widget(self._row(ch, "ВЫЖИВШИЙ"))
@@ -532,7 +556,6 @@ class JoinScreen(Screen):
         self.add_widget(root)
 
     def _on_connect(self, *args):
-        # ФИКС: убираем клавиатуру — она перекрывает кнопки в CharSelect
         self.ip_input.focus = False
         try:
             Window.release_all_keyboards()
@@ -618,7 +641,7 @@ class GameScreen(Screen):
         if self.is_host:
             ip = get_local_ip()
             self.status_label.text = (
-                f"Ваш IP: {ip}  |  Игроков: {len(self.client.players)}/5")
+                f"Ваш IP: {ip}  |  Игроков: {len(self.client.players)}/4")
         else:
             self.status_label.text = "Ждём хоста..."
 
@@ -798,8 +821,8 @@ class GameWidget(Widget):
 
             for pid, p in self.client.players.items():
                 if p['state'] == DEAD: continue
-                if (p['is_killer'] and p['invisible']
-                        and not me['is_killer'] and pid != self.client.pid):
+                # Сталкер: Джэйсон невидим для выживших, но себя видит
+                if p['is_killer'] and p['invisible'] and pid != self.client.pid:
                     continue
 
                 sx, sy = w2s(p['x'], p['y'])
@@ -808,9 +831,9 @@ class GameWidget(Widget):
                 if sy + size_px < 0 or sy - size_px > self.height: continue
 
                 alpha = 1.0
-                if p['char'] == INVISIBLE and pid != self.client.pid:
-                    d = dist((me['x'], me['y']), (p['x'], p['y']))
-                    alpha = max(0.15, min(1.0, max(0, (200 - d) / 200) + 0.15))
+                # Джэйсон сам видит себя полупрозрачным во время сталкера
+                if pid == self.client.pid and me['is_killer'] and me['invisible']:
+                    alpha = 0.3
 
                 col = CHAR_COLORS[p['char']]
                 if p['state'] == WOUNDED:
@@ -932,9 +955,7 @@ class KillerApp(App):
         self.sm.current = 'join'
 
     def select_char(self, char):
-        # ФИКС: убираем клавиатуру перед подключением
         self._dismiss_keyboard()
-        # ФИКС: не запускаем повторно, если уже подключаемся
         if self._connecting:
             return
         if self.pending_action == 'host':
